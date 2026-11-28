@@ -360,9 +360,28 @@ const opponentOffline = {
   th: "คู่ต่อสู้ขาดการเชื่อมต่อ กำลังรอให้กลับมา",
 };
 
+const pointsKeys = ["pointsRule", "pointsCountdown", "points"];
+const pointsText = {
+  ja: ["双方が両足を失い、互いの拳が届かなくなると、5カウント後に得点が高い方が勝ちます。同点は引き分けです。", "得点判定まで あと{p0}", "得点判定"],
+  en: ["If both players lose both feet and neither can reach the other, a five-second countdown starts. The higher score wins. Equal scores draw.", "Score decision in {p0}", "Decided on points"],
+  es: ["Si ambos pierden los dos pies y ninguno alcanza al otro, empieza una cuenta de cinco segundos. Gana la puntuación más alta. A igual puntuación, hay empate.", "Decisión por puntos en {p0}", "Decisión por puntos"],
+  "pt-BR": ["Se ambos perderem os dois pés e nenhum alcançar o outro, começa uma contagem de cinco segundos. Vence a maior pontuação. Pontuações iguais dão empate.", "Decisão por pontos em {p0}", "Decisão por pontos"],
+  "zh-Hans": ["双方都失去双脚且都打不到对方时，开始倒数5秒。分高者获胜，同分则平局。", "距离积分判定还有 {p0} 秒", "按积分判定"],
+  fr: ["Si les deux joueurs perdent leurs deux pieds et sont hors de portée l’un de l’autre, un décompte de cinq secondes commence. Le meilleur score gagne. À égalité, le match est nul.", "Décision aux points dans {p0}", "Décision aux points"],
+  de: ["Verlieren beide Spieler beide Füße und erreichen einander nicht mehr, beginnt ein Countdown von fünf Sekunden. Die höhere Punktzahl gewinnt. Bei Gleichstand endet das Spiel unentschieden.", "Punktentscheidung in {p0}", "Punktentscheidung"],
+  ko: ["두 선수 모두 양발을 잃고 서로의 주먹이 닿지 않으면 5초 뒤 점수가 높은 쪽이 승리합니다. 동점이면 무승부입니다.", "점수 판정까지 {p0}초", "점수 판정"],
+  ru: ["Если оба игрока потеряли обе ноги и не достают друг до друга, начинается отсчёт пяти секунд. Побеждает тот, у кого больше очков. При равном счёте — ничья.", "До решения по очкам: {p0}", "Решение по очкам"],
+  it: ["Se entrambi perdono i due piedi e nessuno riesce a colpire l’altro, parte un conto alla rovescia di cinque secondi. Vince il punteggio più alto. A parità di punti la partita finisce in pareggio.", "Verdetto ai punti tra {p0}", "Verdetto ai punti"],
+  "zh-Hant": ["雙方都失去雙腳且都打不到對方時，開始倒數5秒。分數高者獲勝，同分則平手。", "距離分數判定還有 {p0} 秒", "依分數判定"],
+  id: ["Jika kedua pemain kehilangan kedua kaki dan tidak bisa saling menjangkau, hitung mundur lima detik dimulai. Skor tertinggi menang. Skor yang sama berarti seri.", "Penentuan skor dalam {p0}", "Ditentukan lewat skor"],
+  tr: ["İki oyuncu da her iki ayağını kaybedip birbirine ulaşamazsa beş saniyelik geri sayım başlar. Yüksek puan kazanır. Puanlar eşitse maç berabere biter.", "Puan kararına {p0} saniye", "Puan kararı"],
+  vi: ["Khi cả hai mất cả hai chân và không ai đánh tới đối thủ, trận đấu bắt đầu đếm ngược 5 giây. Ai nhiều điểm hơn sẽ thắng. Bằng điểm thì hòa.", "Còn {p0} giây đến khi xét điểm", "Phân định bằng điểm"],
+  th: ["เมื่อทั้งคู่เสียเท้าทั้งสองข้างและชกกันไม่ถึง จะเริ่มนับถอยหลัง 5 วินาที ผู้ที่มีคะแนนสูงกว่าจะชนะ หากคะแนนเท่ากันจะเสมอ", "ตัดสินด้วยคะแนนใน {p0} วินาที", "ตัดสินด้วยคะแนน"],
+};
+
 export const onlineMessages = Object.fromEntries(Object.keys(interfaceText).map(language => {
-  const keys = [...interfaceKeys, ...statusKeys, ...shareKeys, ...detailKeys, ...roomKeys, ...dignityKeys, ...keyboardKeys, ...cpuKeys, ...listingKeys, "opponentOffline"];
-  const values = [...interfaceText[language], ...statusText[language], ...shareText[language], ...detailText[language], ...roomText[language], ...dignityText[language], ...keyboardText[language], ...cpuText[language], ...listingText[language], opponentOffline[language]];
+  const keys = [...interfaceKeys, ...statusKeys, ...shareKeys, ...detailKeys, ...roomKeys, ...dignityKeys, ...keyboardKeys, ...cpuKeys, ...listingKeys, ...pointsKeys, "opponentOffline"];
+  const values = [...interfaceText[language], ...statusText[language], ...shareText[language], ...detailText[language], ...roomText[language], ...dignityText[language], ...keyboardText[language], ...cpuText[language], ...listingText[language], ...pointsText[language], opponentOffline[language]];
   if (keys.length !== values.length) throw new Error(`Incomplete translation: ${language}`);
   return [language, Object.fromEntries(keys.map((key, index) => [key, values[index]]))];
 }));

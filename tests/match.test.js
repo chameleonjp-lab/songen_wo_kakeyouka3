@@ -126,3 +126,51 @@ test('a delayed countdown exit interrupts only its own unconfirmed start and kee
   assert.ok(later.room.acceptInput(0, packet(later.left.generation, 1, { left: true }), 3050));
   assert.equal(later.room.finishCountdownExit(0, 3000, 3100), false);
 });
+
+test('a short tap between ticks moves once, independently of a held direction on the other device', () => {
+  for (const mobile of [0, 1]) {
+    const { room, left, right } = setup();
+    const generations = [left.generation, right.generation];
+    const pc = 1 - mobile;
+    const away = seat => seat === 0 ? { left: true } : { right: true };
+    const position = () => room.data.engine.players.map(player => player.x);
+    const initial = position();
+    room.acceptInput(pc, packet(generations[pc], 1, away(pc)), 3001);
+    room.acceptInput(mobile, packet(generations[mobile], 1, away(mobile)), 3002);
+    room.acceptInput(mobile, packet(generations[mobile], 2), 3003);
+    room.tick();
+    const first = position();
+    assert.notEqual(first[mobile], initial[mobile]);
+    assert.notEqual(first[pc], initial[pc]);
+    room.tick();
+    assert.equal(position()[mobile], first[mobile]);
+    assert.notEqual(position()[pc], first[pc]);
+  }
+});
+
+test('a paused score countdown resumes at the same tick and queues the timed verdict once per seat', () => {
+  const { room, right, left } = setup();
+  const engine = room.data.engine;
+  engine.players[0].x = 55;
+  engine.players[1].x = 335;
+  for (const player of engine.players) {
+    for (const foot of ['leftFoot', 'rightFoot']) player.parts[foot] = { damage: 2, broken: true };
+  }
+  engine.statsBySeat[0].attacks = 1;
+  for (let i = 0; i < 61; i++) room.tick();
+  room.disconnect(1, right.generation, 4100);
+  for (let i = 0; i < 60; i++) room.tick();
+  assert.equal(room.snapshot([]).snapshot.tick, 61);
+  room.heartbeat(0, left.generation, first, 5700);
+  room.connect('right', first, 5700);
+  room.advancePresence(5700);
+  for (let i = 0; i < 240; i++) room.tick();
+  const final = room.data.engine.final;
+  assert.equal(final.reason, 'points');
+  assert.equal(room.finishOnce(first, final.reason, final.outcomeBySeat, 9700), true);
+  assert.equal(room.finishOnce(first, final.reason, final.outcomeBySeat, 9700), false);
+  const scores = room.drainEvents().filter(e => e.kind === 'result');
+  assert.deepEqual(scores.map(e => [e.finishReason, e.outcome, e.score]), [
+    ['timeout', 'loss', -90], ['timeout', 'win', 4940],
+  ]);
+});

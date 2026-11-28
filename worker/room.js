@@ -315,6 +315,11 @@ export class RoomSession {
     this.data.members[seat].confirmedMatchId = matchId;
     control.received = seq;
     control.latest = input;
+    // A quick tap can arrive and be released between two simulation ticks.
+    if (input.left || input.right) {
+      control.pending.left = input.left;
+      control.pending.right = input.right;
+    }
     // An attack keeps the posture controls that had arrived when it was pressed.
     if (input.attackPressed && !control.pending.attackPressed) {
       control.pending.attackCrouch = input.crouch;
@@ -329,9 +334,13 @@ export class RoomSession {
     const inputs = this.controls.map(control => {
       const input = {
         ...control.latest,
+        left: control.latest.left || control.pending.left,
+        right: control.latest.right || control.pending.right,
         attackCrouch: control.pending.attackCrouch,
         jumpBeforeAttack: control.pending.jumpBeforeAttack,
       };
+      control.pending.left = false;
+      control.pending.right = false;
       for (const edge of edges) {
         input[edge] = control.pending[edge];
         control.pending[edge] = false;
@@ -478,7 +487,8 @@ export class RoomSession {
       displayName: name || null,
       startedAt: this.data.startedAt,
       outcome: result?.outcomeBySeat[seat] ?? null,
-      finishReason: result?.reason ?? null,
+      // The ranking writer groups timed finishes under "timeout" and stores the actual outcome separately.
+      finishReason: result?.reason === 'points' ? 'timeout' : result?.reason ?? null,
       score: result?.scoreBySeat[seat] ?? null,
     });
   }

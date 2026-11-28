@@ -35,6 +35,9 @@ export function dignityText(result, seat) {
 
 function reasonText(result, seat) {
   if (result.reason === "interrupted") return "";
+  if (result.reason === "points") {
+    return [t("points"), dignityText(result, seat)].filter(Boolean).join(" ");
+  }
   return dignityText(result, seat) || t(result.reason === "forfeit" ? "forfeitReason" : result.reason);
 }
 

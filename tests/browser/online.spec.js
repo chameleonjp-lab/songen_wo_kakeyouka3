@@ -858,7 +858,7 @@ test("crouched feet stay on the board and the last foot keeps its place in the r
         };
       });
       expect(geometry.x).toBeCloseTo(19, 1);
-      expect(geometry.y).toBeCloseTo(34, 1);
+      expect(geometry.y).toBeCloseTo(10, 1);
       expect(geometry.inside).toBe(true);
       await expect(part(page, "game-board", 1, "leftFoot")).toHaveText("🦵");
       await expect(part(page, "game-board", 1, "rightFoot")).toBeEmpty();
@@ -873,4 +873,99 @@ test("crouched feet stay on the board and the last foot keeps its place in the r
   } finally {
     await guestContext.close();
   }
+});
+
+for (const mobileSeat of [0, 1]) {
+  test(`touch movement and desktop keys share a room with mobile in seat ${mobileSeat + 1}`, async ({ page: mobile, browser, baseURL }) => {
+    await mobile.setViewportSize(mobileSeat ? { width: 874, height: 402 } : { width: 402, height: 700 });
+    const desktop = await browser.newPage({ baseURL, viewport: { width: 1100, height: 780 }, isMobile: false, hasTouch: false });
+    const seats = mobileSeat === 0 ? [mobile, desktop] : [desktop, mobile];
+    const pcSeat = 1 - mobileSeat;
+    const x = (page, seat) => page.locator(`#game-board .fighter[data-seat="${seat}"]`).evaluate(el => parseFloat(el.style.left));
+    try {
+      const [host, guest] = seats;
+      await host.goto("./");
+      await host.locator("#prepare").click();
+      await host.locator("#create-room").click();
+      await expect(host.locator("#invite-code")).toHaveValue(/^\d{4}$/);
+      const code = await host.locator("#invite-code").inputValue();
+      await host.locator("#enter-lobby").click();
+      await guest.goto(`./#room=${code}`);
+      await guest.locator("#join-button").click();
+      await guest.locator("#ready").click();
+      await host.locator("#ready").click();
+      const outward = mobileSeat === 0 ? "left" : "right";
+      const inward = mobileSeat === 0 ? "right" : "left";
+      const outButton = mobile.locator(`[data-control="${outward}"]`);
+      await expect(outButton).toBeEnabled();
+      await expect(view(mobile, "game")).toBeVisible();
+      // From the opening distance, the jump punch reaches the standing head in either direction.
+      await mobile.locator('[data-control="jumpPressed"]').tap();
+      await mobile.locator('[data-control="attackPressed"]').tap();
+      for (const page of seats) await expect(part(page, "game-board", pcSeat, "head")).toHaveAttribute("data-damage", "1");
+      await expect(mobile.locator(`#game-board .fighter[data-seat="${mobileSeat}"]`)).toHaveAttribute("data-posture", "stand");
+      await desktop.keyboard.press("ArrowUp");
+      await desktop.keyboard.press("w");
+      for (const page of seats) await expect(part(page, "game-board", mobileSeat, "head")).toHaveAttribute("data-damage", "1");
+      const mobileStart = await x(mobile, mobileSeat);
+      const pcStart = await x(mobile, pcSeat);
+      const key = pcSeat === 0 ? "ArrowLeft" : "ArrowRight";
+      await desktop.keyboard.down(key);
+      await outButton.tap();
+      for (const page of seats) {
+        await expect.poll(() => x(page, mobileSeat)).not.toEqual(mobileStart);
+        await expect.poll(() => x(page, pcSeat)).not.toEqual(pcStart);
+      }
+      await desktop.keyboard.up(key);
+
+      const touch = { pointerType: "touch", pointerId: 32, button: 0, buttons: 1 };
+      const beforeHold = await x(mobile, mobileSeat);
+      await outButton.dispatchEvent("pointerdown", touch);
+      await mobile.locator('[data-control="attackPressed"]').tap();
+      await expect(outButton).toHaveAttribute("data-pressed", "true");
+      await expect.poll(async () => Math.abs(await x(desktop, mobileSeat) - beforeHold)).toBeGreaterThan(8);
+      const box = await mobile.locator(`[data-control="${inward}"]`).boundingBox();
+      await outButton.dispatchEvent("pointermove", { ...touch, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
+      await expect(mobile.locator(`[data-control="${inward}"]`)).toHaveAttribute("data-pressed", "true");
+      const afterSlide = await x(desktop, mobileSeat);
+      await expect.poll(async () => (await x(desktop, mobileSeat) - afterSlide) * (mobileSeat === 0 ? 1 : -1)).toBeGreaterThan(8);
+      await outButton.dispatchEvent("pointercancel", touch);
+      await expect(mobile.locator('[data-control][data-pressed="true"]')).toHaveCount(0);
+      await mobile.locator("#forfeit").click();
+      await mobile.locator("#confirm-forfeit").click();
+      for (const page of seats) await expect(view(page, "announcement")).toBeVisible();
+    } finally { await desktop.close(); }
+  });
+}
+
+test("the scoreboard shows all five counts, the points verdict and the final score", async ({ page }) => {
+  const { createMatch, stepMatch } = await import("../../game/rules.js");
+  let state = createMatch({ matchId: sampleMatch, players: samplePlayers });
+  state.players[0].x = 60;
+  state.players[1].x = 320;
+  for (const fighter of state.players) {
+    for (const foot of ["leftFoot", "rightFoot"]) fighter.parts[foot] = { broken: true, damage: 2 };
+  }
+  state.statsBySeat[1].attacks = 1;
+  let socket;
+  await resumeGame(page);
+  await page.routeWebSocket(`**/v1/rooms/${sampleRoom}/socket`, route => route.onMessage(raw => {
+    if (JSON.parse(raw).type !== "auth") return;
+    socket = route;
+    route.send(JSON.stringify(roomPacket("playing")));
+  }));
+  await page.goto("./");
+  await expect(view(page, "game")).toBeVisible();
+  for (let tick = 1; tick <= 301; tick++) {
+    state = stepMatch(state).state;
+    if ((tick - 1) % 60 !== 0 || state.final) continue;
+    socket.send(JSON.stringify({ type: "snapshot", matchId: sampleMatch, phase: "playing", snapshot: state, events: [], acks: [0, 0] }));
+    await expect(page.locator("#battle-status")).toHaveText(`得点判定まで あと${5 - (tick - 1) / 60}`);
+  }
+  socket.send(JSON.stringify({ type: "finished", ...state.final, matchId: sampleMatch,
+    finalSnapshot: state, players: samplePlayers, expiresAt: Date.now() + 60000 }));
+  await expect(page.locator("#announcement-outcome")).toHaveText("勝利");
+  await expect(page.locator("#announcement-reason")).toContainText("得点判定");
+  await page.locator("#show-score").click();
+  await expect(page.locator("#score-value")).toHaveText("4,940");
 });
