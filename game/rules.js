@@ -20,13 +20,14 @@ const FIST_RANGE = 168;
 const FIST_START = 24;
 const FIST_LIFETIME_MS = 500;
 const FIST_PADDING = 20;
+const PART_VERTICAL_REACH = 13;
+const SCORE_COUNTDOWN_TICKS = 5 * TICKS_PER_SECOND;
 const CLASH_DISTANCE = 28;
 const MOVE_SPEED = 112;
 const MIN_GAP = 100;
 const PART_DURABILITY = { leftArm: 2, rightArm: 2, leftFoot: 2, rightFoot: 2, head: 3 };
 const PART_OFFSET = { leftArm: -38, rightArm: 38, leftFoot: -19, rightFoot: 19, head: 0, heart: 0 };
 const OPPOSITE_PART = { leftArm: "rightArm", rightArm: "leftArm", leftFoot: "rightFoot", rightFoot: "leftFoot" };
-const LIMBS = Object.keys(OPPOSITE_PART);
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
 function createFighter({ name = "", faceId = 0 } = {}, seat, stage) {
@@ -79,6 +80,7 @@ export function createMatch({ matchId, players = [], stage = DEFAULT_STAGE }) {
     projectiles: [],
     statsBySeat: [createStats(), createStats()],
     nextProjectileId: 1,
+    scoreDecisionTick: null,
     final: null,
   };
   keepFightersSeparated(state);
@@ -115,12 +117,23 @@ export function stepMatch(previous, inputs = []) {
   for (const fighter of state.players) updateTimers(fighter, timestamp);
   for (const fighter of state.players) applyInput(state, fighter, inputs[fighter.seat], emit);
 
-  const heartHits = updateProjectiles(state, emit);
   updatePositions(state);
+  const heartHits = updateProjectiles(state, emit);
   if (heartHits.size === 2) state.final = resolveMatch(state, "double-heart", ["draw", "draw"]);
   else if (heartHits.has(0)) state.final = resolveMatch(state, "heart", ["win", "loss"]);
   else if (heartHits.has(1)) state.final = resolveMatch(state, "heart", ["loss", "win"]);
-  else if (tick === MATCH_TICKS) state.final = resolveMatch(state, "timeout", ["draw", "draw"]);
+  else if (outOfReachWithoutFeet(state)) {
+    state.scoreDecisionTick ??= tick + SCORE_COUNTDOWN_TICKS;
+    if (tick >= state.scoreDecisionTick) {
+      const elapsedSec = Math.ceil(tick / TICKS_PER_SECOND);
+      const [left, right] = state.statsBySeat.map(stats => totalMatchScore(stats, false, elapsedSec));
+      const outcomes = left === right ? ["draw", "draw"] : left > right ? ["win", "loss"] : ["loss", "win"];
+      state.final = resolveMatch(state, "points", outcomes);
+    }
+  } else {
+    state.scoreDecisionTick = null;
+    if (tick >= MATCH_TICKS) state.final = resolveMatch(state, "timeout", ["draw", "draw"]);
+  }
 
   if (state.final) {
     state.statsBySeat = state.final.statsBySeat;
@@ -148,7 +161,7 @@ export function totalMatchScore(stats, won, elapsedSec) {
 
 export function resolveMatch(state, reason, outcomeBySeat) {
   if (state.final) return state.final;
-  const elapsedSec = clamp(Math.ceil(state.tick / TICKS_PER_SECOND), 0, MATCH_DURATION_SEC);
+  const elapsedSec = Math.ceil(state.tick / TICKS_PER_SECOND);
   const scoreBySeat = state.statsBySeat.map((stats, seat) => {
     const outcome = outcomeBySeat[seat];
     return reason === "interrupted" || outcome === "interrupted" ? null : totalMatchScore(stats, outcome === "win", elapsedSec);
@@ -232,23 +245,16 @@ function isJumping(fighter, timestamp) {
   return fighter.jumpUntil > timestamp;
 }
 
-const postureOffset = { stand: 0, crouch: 10, jump: -38 };
+// Centres of the three visible rows relative to the standing fighter's heart.
+const rows = {
+  stand: { head: -35, body: 0, feet: 34 },
+  crouch: { head: 22, body: 34, feet: 44 },
+  jump: { head: -73, body: -38, feet: -4 },
+};
 
 function postureOf(fighter, timestamp) {
   if (isJumping(fighter, timestamp)) return "jump";
   return fighter.crouch ? "crouch" : "stand";
-}
-
-function heightY(y, height) {
-  if (height === "high") return y - 35;
-  if (height === "low") return y + 34;
-  return y;
-}
-
-function partHeight(part) {
-  if (part === "head") return "high";
-  if (part.endsWith("Foot")) return "low";
-  return "mid";
 }
 
 function startAttack(state, fighter, posture, emit) {
@@ -262,8 +268,7 @@ function startAttack(state, fighter, posture, emit) {
   const dir = opponent.x > fighter.x ? 1 : -1;
   const height = { jump: "high", crouch: "low", stand: "mid" }[posture];
   const startX = fighter.x + dir * FIST_START;
-  const originY = state.stage.groundY + postureOffset[posture];
-  const y = height === "low" ? heightY(originY, "low") : originY;
+  const y = state.stage.groundY + rows[posture].body;
   const id = state.nextProjectileId++;
   state.projectiles.push({
     id,
@@ -321,52 +326,30 @@ function updatePositions(state) {
     const timestamp = state.simulationTimeMs;
     const opponent = state.players[1 - fighter.seat];
     fighter.posture = postureOf(fighter, timestamp);
-    fighter.y = state.stage.groundY + postureOffset[fighter.posture];
+    const row = rows[fighter.posture];
+    fighter.y = state.stage.groundY + row.body;
     fighter.guardArm = guardArmFor(fighter, opponent, timestamp);
     fighter.partPositions = Object.fromEntries(Object.keys(PART_OFFSET).map((part) => [
       part,
       {
         x: fighter.x + partOffset(fighter, opponent, part, timestamp),
-        y: heightY(fighter.y, partHeight(part)),
+        y: state.stage.groundY + (part === "head" ? row.head : part.endsWith("Foot") ? row.feet : row.body),
       },
     ]));
   }
 }
 
-function nearestFoot(target, attacker) {
-  const near = nearPart(target, attacker, "Foot");
-  const far = OPPOSITE_PART[near];
-  if (!target.parts[near].broken) return near;
-  return target.parts[far].broken ? null : far;
-}
-
-function nearestLimb(target, attacker, timestamp) {
-  let nearest = null;
-  let distance = Infinity;
-  // The original checks the arms before the feet when both share a horizontal position.
-  for (const part of LIMBS) {
-    if (target.parts[part].broken) continue;
-    const currentDistance = Math.abs(target.x + partOffset(target, attacker, part, timestamp) - attacker.x);
-    if (currentDistance < distance) {
-      nearest = part;
-      distance = currentDistance;
-    }
-  }
-  return nearest;
-}
-
-function hitPart(target, attacker, height, timestamp) {
-  const posture = postureOf(target, timestamp);
-  if (posture === "jump") return nearestFoot(target, attacker);
-  if (posture === "crouch") {
-    if (height === "high") return null;
-    if (height === "mid") return "head";
-    return nearestLimb(target, attacker, timestamp) ?? "heart";
-  }
-  if (height === "high") return "head";
-  if (height === "low") return nearestFoot(target, attacker);
-  const front = nearPart(target, attacker, "Arm");
-  return target.parts[front].broken ? "heart" : front;
+function outOfReachWithoutFeet(state) {
+  const [left, right] = state.players;
+  if (brokenFeet(left) !== 2 || brokenFeet(right) !== 2) return false;
+  const gap = right.x - left.x;
+  return !state.players.some((attacker, seat) => {
+    if (!hasArm(attacker)) return false;
+    // With both feet gone either surviving arm can face forward, including when crouching.
+    const target = state.players[1 - seat];
+    const nearestTarget = hasArm(target) ? gap - PART_OFFSET.rightArm : gap;
+    return nearestTarget <= FIST_RANGE + FIST_PADDING;
+  });
 }
 
 function updateProjectiles(state, emit) {
@@ -394,7 +377,7 @@ function updateProjectiles(state, emit) {
   for (const projectile of state.projectiles) {
     if (removed.has(projectile.id)) continue;
     const impact = findImpact(state, projectile);
-    if (impact && reachedImpact(projectile, impact.x)) {
+    if (impact) {
       removed.add(projectile.id);
       const target = state.players[projectile.target];
       if (target.hitInvulnerableUntil > timestamp) {
@@ -422,19 +405,21 @@ function updateProjectiles(state, emit) {
 function findImpact(state, projectile) {
   const attacker = state.players[projectile.owner];
   const target = state.players[projectile.target];
-  const timestamp = state.simulationTimeMs;
-  const arm = target.guardStance === projectile.height && guardArmFor(target, attacker, timestamp);
-  const guarded = Boolean(arm);
-  const part = guarded ? arm : hitPart(target, attacker, projectile.height, timestamp);
-  if (!part) return null;
-  return {
-    seat: projectile.owner,
-    target: projectile.target,
-    part,
-    guarded,
-    x: target.x + partOffset(target, attacker, part, timestamp),
-    y: heightY(state.stage.groundY + postureOffset[postureOf(target, timestamp)], partHeight(part)),
-  };
+  const frontArm = nearPart(target, attacker, "Arm");
+  const frontFoot = nearPart(target, attacker, "Foot");
+  const blockingArm = target.guardStance === projectile.height ? target.guardArm : null;
+  const parts = [frontArm, OPPOSITE_PART[frontArm], frontFoot, OPPOSITE_PART[frontFoot], "heart", "head"];
+  let impact = null;
+  for (const part of parts) {
+    if (part !== "head" && target.parts[part]?.broken) continue;
+    const { x, y } = target.partPositions[part];
+    if (Math.abs(y - projectile.y) > PART_VERTICAL_REACH || !reachedImpact(projectile, x)) continue;
+    const guarded = part === blockingArm;
+    if (!impact || (x - impact.x) * projectile.dir < 0 || (x === impact.x && guarded)) {
+      impact = { seat: projectile.owner, target: target.seat, part, guarded, x, y };
+    }
+  }
+  return impact;
 }
 
 function reachedImpact(projectile, impactX) {
@@ -473,5 +458,6 @@ function damagePart(state, target, impact, emit) {
     attackerStats.enemyHeadBroken += 1;
     defenderStats.playerHeadBroken += 1;
   }
+  updatePositions(state);
   emit("break", impact);
 }

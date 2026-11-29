@@ -278,14 +278,20 @@ legend { margin-bottom: 4px; }
   font: 32px/1 var(--emoji);
   filter: drop-shadow(0 6px 8px #0009);
 }
-/* The middle row is centred on the fighter anchor. The other centres are 35 above and 34 below. */
+/* Centre each live row on its server position. */
 .stage-plane .body-grid {
   position: absolute;
-  top: calc(50% - 52px);
+  top: 50%;
   left: 50%;
   translate: -50% 0;
-  grid-template-rows: 34px 36px 32px;
+  grid-template-rows: repeat(3, 0);
+  align-items: center;
 }
+.stage-plane :is([data-part="head"], [data-part="wing"]) { position: relative; top: var(--head-y, -35px); }
+.stage-plane :is([data-part="leftFoot"], [data-part="rightFoot"]) { position: relative; top: var(--feet-y, 34px); }
+.stage-plane .fighter[data-posture="crouch"] .fighter-name { translate: 0 24px; }
+.stage-plane .fighter[data-posture="crouch"] .part { scale: .74 .58; }
+.stage-plane .fighter[data-posture="crouch"] :is([data-part="head"], [data-part="wing"]) { scale: .74 .48; }
 .part { display: grid; place-items: center; }
 .part[data-part="heart"] { filter: drop-shadow(0 0 5px #ff646380); }
 .part[data-part="leftFoot"], .part[data-part="rightFoot"] { translate: -50% 0; }
@@ -298,7 +304,7 @@ legend { margin-bottom: 4px; }
 @keyframes float { to { opacity: 0; transform: translateY(-19px) scale(1.2); } }
 @media (prefers-reduced-motion: reduce) { .hit-effect { animation-duration: .08s; } }
 
-.move-pad, .action-pad { align-self: end; touch-action: none; }
+.move-pad, .action-pad { align-self: end; touch-action: none; -webkit-touch-callout: none; }
 .move-pad {
   grid-area: move;
   width: min(100%, 165px);

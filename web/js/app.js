@@ -1,4 +1,5 @@
 import "./audio.js";
+import { TICKS_PER_SECOND } from "../../game/rules.js";
 import { normalizeCode, isShortCode, emptyInput } from "../../game/protocol.js";
 import { applyLanguage, language, languages, setLanguage, t } from "./i18n.js";
 import { clearReservation, createMatchClient, exitTokenForSeat, loadSession, queueRoomExit, recoverPendingJoin, readStorage, registerRoom, saveSession, writeStorage } from "./match-client.js";
@@ -196,6 +197,9 @@ function updateGameClock() {
     text = t("paused", { p0: seconds });
   } else if (connectStatus !== "connected") {
     text = t("reconnecting");
+  } else if (room?.phase === "playing" && lastSnapshot?.scoreDecisionTick != null) {
+    const seconds = Math.ceil((lastSnapshot.scoreDecisionTick - lastSnapshot.tick) / TICKS_PER_SECOND);
+    text = t("pointsCountdown", { p0: seconds });
   }
   status.hidden = !text;
   if (status.textContent !== text) status.textContent = text;
@@ -483,6 +487,7 @@ for (const button of controlButtons) {
   const control = button.dataset.control;
   button.addEventListener("pointerdown", event => {
     if (event.button !== 0) return;
+    if (event.pointerType === "touch") event.preventDefault();
     audio.unlock();
     beginControl(event.pointerId, control);
     try { button.setPointerCapture(event.pointerId); } catch { /* Window-level release still applies. */ }
@@ -498,6 +503,14 @@ for (const button of controlButtons) {
     if (heldControls.has(button)) setTimeout(() => endControl(button), 65);
   });
 }
+// Touch capture keeps sending moves to the starting button as the thumb slides.
+$(".move-pad").addEventListener("pointermove", event => {
+  if (event.pointerType !== "touch" || !event.buttons) return;
+  const next = document.elementFromPoint(event.clientX, event.clientY)?.closest(".move-pad [data-control]")?.dataset.control;
+  if (heldControls.get(event.pointerId) === next) return;
+  endControl(event.pointerId);
+  if (next) beginControl(event.pointerId, next);
+});
 for (const event of ["pointerup", "pointercancel"]) {
   window.addEventListener(event, event => endControl(event.pointerId));
 }

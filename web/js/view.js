@@ -103,7 +103,14 @@ function renderFighter(drawing, player, opponent, simulationTimeMs, final) {
   const front = opponent?.x >= player.x ? "right" : "left";
   const back = front === "right" ? "left" : "right";
 
-  if (!final) place(root, player.x, player.y);
+  if (!final) {
+    place(root, player.x, player.y);
+    // Use the rows from this server snapshot, including during a rolling update.
+    if (player.partPositions?.head && player.partPositions?.leftFoot) {
+      root.style.setProperty("--head-y", (player.partPositions.head.y - player.y) + "px");
+      root.style.setProperty("--feet-y", (player.partPositions.leftFoot.y - player.y) + "px");
+    }
+  }
   data(root, "posture", player.posture);
   data(root, "hit", !final && player.hitInvulnerableUntil > simulationTimeMs);
   text(name, displayName(player, player.seat));

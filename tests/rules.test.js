@@ -47,7 +47,8 @@ function compareObservation(state, original, tick) {
     stamina: fighter.stamina,
     guardArm: fighter.guardArm,
     damage: Object.values(fighter.parts).map((part) => part.damage),
-  })), original.players);
+  })), original.players.map(player => player.posture === "crouch"
+    ? { ...player, y: fixture.stage.groundY + 34 } : player));
   assert.deepEqual(state.projectiles.map((projectile) => ({
     owner: projectile.owner,
     height: projectile.height,
@@ -56,7 +57,7 @@ function compareObservation(state, original, tick) {
   })), original.projectiles.map(projectile => ({
     ...projectile,
     // The online game uses the pose at launch, including the first tick after a pose change.
-    y: { high: fixture.stage.groundY - 38, mid: fixture.stage.hitY.mid, low: fixture.stage.hitY.low + 10 }[projectile.height],
+    y: { high: fixture.stage.groundY - 38, mid: fixture.stage.hitY.mid, low: fixture.stage.hitY.low }[projectile.height],
   })));
 
   if (!original.final) {
@@ -90,7 +91,8 @@ test("uses the fixed WebKit stage measured in a 390×844 viewport", () => {
 });
 
 for (const scenario of fixture.scenarios) {
-  if (scenario.name.startsWith("low punches")) continue;
+  // These two original scenarios are exercised below with the revised geometry.
+  if (scenario.name.startsWith("low punches") || scenario.name.startsWith("jump and punch together")) continue;
   test(`matches original 060b251 in WebKit for ${scenario.name}`, () => {
     let state = fixtureStart(scenario);
     const ending = scenario.observations.at(-1);
@@ -209,7 +211,7 @@ test("launches the fist from the current pose on landing, crouching and standing
     while (act(airborne, {}).players[seat].posture === "jump") airborne = act(airborne, {});
     const starts = [
       [airborne, { attackPressed: true }, "stand", "mid", "heart"],
-      [start(), { crouch: true, attackPressed: true }, "crouch", "low", "leftFoot"],
+      [start(), { crouch: true, attackPressed: true }, "crouch", "low", "heart"],
       [act(start(), { crouch: true }), { attackPressed: true }, "stand", "mid", "heart"],
     ];
     for (const [state, input, posture, height, origin] of starts) {
@@ -305,9 +307,9 @@ test("impact effects follow the defender on the tick they change posture", () =>
     const target = 1 - seat;
     const front = seat === 0 ? "left" : "right";
     for (const [before, input, attack, expected] of [
-      ["stand", { jumpPressed: true }, "low", front + "Foot"],
+      ["stand", { jumpPressed: true }, "mid", front + "Foot"],
       ["landing", {}, "low", front + "Foot"],
-      ["stand", { crouch: true }, "mid", "head"],
+      ["stand", { crouch: true }, "low", front + "Arm"],
       ["crouch", {}, "mid", front + "Arm"],
     ]) {
       let state = start();
@@ -317,9 +319,11 @@ test("impact effects follow the defender on the tick they change posture", () =>
       if (before === "landing") {
         while (stepMatch(state).state.players[target].posture === "jump") state = stepMatch(state).state;
       }
-      const x = state.players[target].x - (expected === "head" ? 0 : (seat === 0 ? 1 : -1) * (attack === "low" ? 19 : 38));
+      const offset = expected.endsWith("Foot") ? 19 : 38;
+      const x = state.players[target].x - (seat === 0 ? 1 : -1) * offset;
+      const y = state.stage.groundY + (attack === "low" ? 34 : 0);
       state.projectiles = [{ id: 1, type: "fist", owner: seat, target, height: attack, startX: x, endX: x,
-        currentX: x, dir: seat === 0 ? 1 : -1, createdAt: state.simulationTimeMs, durationMs: 500 }];
+        currentX: x, y, dir: seat === 0 ? 1 : -1, createdAt: state.simulationTimeMs, durationMs: 500 }];
       inputs[target] = input;
       const next = stepMatch(state, inputs);
       const hit = next.events.find(e => e.type === "hit");
@@ -346,4 +350,119 @@ test("a guard on its last tick shows the blocking arm at the impact point", () =
     fight.step();
     assert.equal(fight.target.guardArm, null);
   }
+});
+
+test("all nine attacking and defending poses use the visible rows from both seats", () => {
+  const poses = ["stand", "crouch", "jump"];
+  const expected = [
+    ["Arm", null, "Foot"],
+    ["Foot", "Arm", null],
+    ["head", null, "Arm"],
+  ];
+  for (const seat of [0, 1]) {
+    const front = seat === 0 ? "left" : "right";
+    for (const [a, attack] of poses.entries()) {
+      for (const [d, defense] of poses.entries()) {
+        const fight = fightFrom(seat);
+        const events = [];
+        for (let tick = 0; tick < 40; tick++) {
+          const pose = value => ({ jumpPressed: tick === 0 && value === "jump", crouch: value === "crouch" });
+          const frame = fight.step({ ...pose(attack), attackPressed: tick === 0 }, pose(defense));
+          events.push(...frame);
+          const hit = frame.find(e => e.type === "hit");
+          if (hit) assert.deepEqual({ x: hit.x, y: hit.y }, fight.target.partPositions[hit.part]);
+        }
+        const part = expected[a][d];
+        const outcome = events.filter(e => ["miss", "hit", "heart"].includes(e.type));
+        assert.equal(outcome.length, 1);
+        assert.equal(outcome[0].part ?? null, part === "Arm" || part === "Foot" ? front + part : part,
+          `seat ${seat}: ${attack} vs ${defense}`);
+      }
+    }
+  }
+});
+
+test("jump punches break a standing head on the third hit and score subsequent head hits", () => {
+  for (const seat of [0, 1]) {
+    const fight = fightFrom(seat);
+    for (let hit = 1; hit <= 4; hit++) {
+      const events = fight.step({ jumpPressed: true, attackPressed: true });
+      for (let tick = 0; tick < 60; tick++) events.push(...fight.step());
+      assert.equal(fight.target.parts.head.damage, Math.min(3, hit));
+      assert.equal(fight.target.parts.head.broken, hit >= 3);
+      assert.equal(events.some(e => e.type === "break"), hit === 3);
+      assert.equal(events.some(e => e.type === "brokenPartHit"), hit === 4);
+    }
+    assert.equal(fight.state.statsBySeat[seat].enemyHeadBroken, 1);
+    assert.equal(fight.state.statsBySeat[seat].enemyBrokenPartHits, 1);
+  }
+});
+
+function stranded(gap) {
+  const state = start();
+  state.players[0].x = 54;
+  state.players[1].x = 54 + gap;
+  for (const fighter of state.players) {
+    for (const foot of ["leftFoot", "rightFoot"]) fighter.parts[foot] = { damage: 2, broken: true };
+  }
+  return state;
+}
+
+test("the points countdown starts only when neither immobile fighter can reach any target", () => {
+  const mobile = stranded(240);
+  mobile.players[1].parts.leftFoot = { damage: 1, broken: false };
+  assert.equal(stepMatch(mobile).state.scoreDecisionTick, null);
+
+  for (const seat of [0, 1]) {
+    const atEdge = stranded(226);
+    const target = atEdge.players[1 - seat];
+    target.parts[seat === 0 ? "leftArm" : "rightArm"] = { damage: 2, broken: true };
+    const inputs = [{}, {}];
+    inputs[seat] = { crouch: true, attackPressed: true };
+    inputs[1 - seat] = { crouch: true };
+    let frame = stepMatch(atEdge, inputs);
+    assert.equal(frame.state.scoreDecisionTick, null);
+    inputs[seat].attackPressed = false;
+    while (frame.state.projectiles.length) frame = stepMatch(frame.state, inputs);
+    assert.ok(frame.events.some(e => e.type === "hit"));
+  }
+  assert.equal(stepMatch(stranded(226.01)).state.scoreDecisionTick, 301);
+  for (const gap of [188, 188.01]) {
+    const state = stranded(gap);
+    state.players[0].parts.leftArm.broken = state.players[0].parts.rightArm.broken = true;
+    assert.equal(stepMatch(state).state.scoreDecisionTick != null, gap > 188);
+  }
+});
+
+test("five active seconds decide on pre-bonus scores, including negative scores and ties", () => {
+  for (const [shots, outcomes] of [
+    [[1, 3], ["win", "loss"]], [[3, 1], ["loss", "win"]], [[1, 1], ["draw", "draw"]],
+  ]) {
+    let state = stranded(250);
+    state.statsBySeat.forEach((stats, seat) => { stats.attacks = shots[seat]; });
+    for (let t = 1; t <= 301; t++) {
+      state = stepMatch(state).state;
+      if (t === 100) state = JSON.parse(JSON.stringify(state));
+      if (t <= 300) {
+        assert.equal(state.final, null);
+        assert.equal(Math.ceil((state.scoreDecisionTick - t) / 60), 5 - Math.floor((t - 1) / 60));
+      }
+    }
+    assert.equal(state.final.reason, "points");
+    assert.deepEqual(state.final.outcomeBySeat, outcomes);
+    assert.deepEqual(state.final.scoreBySeat, shots.map((n, seat) => -30 * n - 60 + (outcomes[seat] === "win" ? 5000 : 0)));
+    assert.equal(stepMatch(state).state, state);
+  }
+});
+
+test("a last-second deadlock gets all five counts and a whiff does not restart them", () => {
+  let state = stranded(250);
+  state.tick = 10799;
+  state.simulationTimeMs = state.tick * 1000 / 60;
+  for (let i = 0; i <= 300; i++) {
+    state = stepMatch(state, [{ attackPressed: i === 299 }, {}]).state;
+    if (i < 300) assert.equal(state.final, null);
+  }
+  assert.equal(state.final.elapsedSec, 185);
+  assert.deepEqual(state.final.outcomeBySeat, ["loss", "win"]);
 });
