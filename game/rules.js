@@ -225,14 +225,6 @@ function keepFightersSeparated(state) {
     left.x = center - gap / 2;
     right.x = center + gap / 2;
   }
-  if (left.x < minX) {
-    right.x += minX - left.x;
-    left.x = minX;
-  }
-  if (right.x > maxX) {
-    left.x -= right.x - maxX;
-    right.x = maxX;
-  }
   left.x = clamp(left.x, minX, maxX - gap);
   right.x = clamp(right.x, left.x + gap, maxX);
 }

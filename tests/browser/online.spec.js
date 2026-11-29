@@ -897,6 +897,8 @@ for (const mobileSeat of [0, 1]) {
       const outward = mobileSeat === 0 ? "left" : "right";
       const inward = mobileSeat === 0 ? "right" : "left";
       const outButton = mobile.locator(`[data-control="${outward}"]`);
+      const inButton = mobile.locator(`[data-control="${inward}"]`);
+      const inwardSign = mobileSeat === 0 ? 1 : -1;
       await expect(outButton).toBeEnabled();
       await expect(view(mobile, "game")).toBeVisible();
       // From the opening distance, the jump punch reaches the standing head in either direction.
@@ -913,23 +915,24 @@ for (const mobileSeat of [0, 1]) {
       await desktop.keyboard.down(key);
       await outButton.tap();
       for (const page of seats) {
-        await expect.poll(() => x(page, mobileSeat)).not.toEqual(mobileStart);
-        await expect.poll(() => x(page, pcSeat)).not.toEqual(pcStart);
+        await expect.poll(async () => (mobileStart - await x(page, mobileSeat)) * inwardSign).toBeGreaterThan(0);
+        await expect.poll(async () => (await x(page, pcSeat) - pcStart) * inwardSign).toBeGreaterThan(0);
       }
       await desktop.keyboard.up(key);
 
       const touch = { pointerType: "touch", pointerId: 32, button: 0, buttons: 1 };
-      const beforeHold = await x(mobile, mobileSeat);
-      await outButton.dispatchEvent("pointerdown", touch);
+      // Even if the opening tap reached the wall, there is room to move inward.
+      const beforeHold = await x(desktop, mobileSeat);
+      await inButton.dispatchEvent("pointerdown", touch);
       await mobile.locator('[data-control="attackPressed"]').tap();
+      await expect(inButton).toHaveAttribute("data-pressed", "true");
+      await expect.poll(async () => (await x(desktop, mobileSeat) - beforeHold) * inwardSign).toBeGreaterThan(8);
+      const box = await outButton.boundingBox();
+      const beforeSlide = await x(desktop, mobileSeat);
+      await inButton.dispatchEvent("pointermove", { ...touch, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
       await expect(outButton).toHaveAttribute("data-pressed", "true");
-      await expect.poll(async () => Math.abs(await x(desktop, mobileSeat) - beforeHold)).toBeGreaterThan(8);
-      const box = await mobile.locator(`[data-control="${inward}"]`).boundingBox();
-      await outButton.dispatchEvent("pointermove", { ...touch, clientX: box.x + box.width / 2, clientY: box.y + box.height / 2 });
-      await expect(mobile.locator(`[data-control="${inward}"]`)).toHaveAttribute("data-pressed", "true");
-      const afterSlide = await x(desktop, mobileSeat);
-      await expect.poll(async () => (await x(desktop, mobileSeat) - afterSlide) * (mobileSeat === 0 ? 1 : -1)).toBeGreaterThan(8);
-      await outButton.dispatchEvent("pointercancel", touch);
+      await expect.poll(async () => (beforeSlide - await x(desktop, mobileSeat)) * inwardSign).toBeGreaterThan(8);
+      await inButton.dispatchEvent("pointercancel", touch);
       await expect(mobile.locator('[data-control][data-pressed="true"]')).toHaveCount(0);
       await mobile.locator("#forfeit").click();
       await mobile.locator("#confirm-forfeit").click();

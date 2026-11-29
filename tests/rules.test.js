@@ -133,6 +133,23 @@ for (const scenario of fixture.scenarios) {
   });
 }
 
+test("holding outward at either wall leaves a distant opponent free to move", () => {
+  for (const seat of [0, 1]) {
+    let state = start();
+    const other = 1 - seat;
+    const otherStart = state.players[other].x;
+    const inputs = [{ left: true }, { right: true }];
+    inputs[other] = {};
+    for (let tick = 0; tick < 120; tick++) state = stepMatch(state, inputs).state;
+    assert.equal(state.players[seat].x, seat === 0 ? 54 : DEFAULT_STAGE.width - 54);
+    assert.equal(state.players[other].x, otherStart);
+
+    inputs[other] = other === 0 ? { left: true } : { right: true };
+    state = stepMatch(state, inputs).state;
+    assert.ok(other === 0 ? state.players[other].x < otherStart : state.players[other].x > otherStart);
+  }
+});
+
 test("runs without browser globals and keeps every detail needed to resume in JSON", () => {
   assert.equal(typeof document, "undefined");
   const scenario = fixture.scenarios[0];
