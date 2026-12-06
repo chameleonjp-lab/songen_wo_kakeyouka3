@@ -17,7 +17,7 @@ import {
 import { createMatchClock } from './clock.js';
 import { RoomSession } from './room.js';
 import { RoomDirectory, directoryStub, openUntil, stageListing } from './room-directory.js';
-import { flushRankingEvents, queueRankingEvent, rankingConfigured, rankingReady, rankingsPublic, RANKING_PREFIX } from './ranking.js';
+import { batchStartsEnabled, flushRankingEvents, queueRankingEvent, rankingConfigured, rankingReady, rankingsPublic, RANKING_HELD_PREFIX, RANKING_PREFIX } from './ranking.js';
 
 const encoder = new TextEncoder();
 const persistedKey = 'room';
@@ -596,7 +596,8 @@ export class MatchRoom {
         prefix: `${RANKING_PREFIX}${result.matchId}:`,
         limit: 1,
       });
-      if (!unfinished.size) result.rankingStatus = 'sent';
+      const held = await this.ctx.storage.list({ prefix: `${RANKING_HELD_PREFIX}${result.matchId}:`, limit: 1 });
+      if (!unfinished.size && !held.size) result.rankingStatus = 'sent';
     }
     const previousListing = this.session.data.listing;
     stageListing(this.session.data, Date.now());
@@ -611,7 +612,10 @@ export class MatchRoom {
       this.ctx.abort('Could not persist room state');
     }
     this.session.drainEvents();
-    if (events.length && rankingConfigured(this.env)) this.retryAt ??= Date.now();
+    if (events.length && rankingConfigured(this.env)) {
+      const delay = batchStartsEnabled(this.env) && events.some(event => event.kind === 'start') ? RETRY_MS : 0;
+      this.retryAt ??= Date.now() + delay;
+    }
     const listing = this.session.data.listing;
     if (!listing?.pending) this.listingRetryAt = null;
     else if (listing !== previousListing || this.listingRetryAt === null || Date.now() >= this.listingRetryAt) {
@@ -696,7 +700,8 @@ export class MatchRoom {
 
   async refreshRanking() {
     const unsent = await this.ctx.storage.list({ prefix: RANKING_PREFIX });
-    const matchIds = new Set([...unsent.values()].map(event => event.matchId));
+    const held = await this.ctx.storage.list({ prefix: RANKING_HELD_PREFIX });
+    const matchIds = new Set([...unsent.values(), ...held.values()].map(event => event.matchId));
     if (!unsent.size) this.retryAt = null;
     const changed = Object.values(this.session.data.history)
       .filter(({ result }) => result.rankingStatus === 'pending' && !matchIds.has(result.matchId));

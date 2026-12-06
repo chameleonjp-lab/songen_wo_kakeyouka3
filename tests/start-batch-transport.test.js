@@ -1,0 +1,161 @@
+import assert from 'node:assert/strict'
+import { test } from 'vitest'
+import { batchStartsEnabled, flushRankingEvents, queueRankingEvent } from '../worker/ranking.js'
+import { MatchRoom } from "../worker/index.js"
+
+const env = {
+  RANKINGS_PUBLIC: 'true',
+  RANKING_SUPABASE_URL: 'https://db.invalid',
+  RANKING_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+  RANKING_INGEST_KEY: 'd'.repeat(64),
+}
+const batch = { ...env, RANKING_START_BATCH: 'true' }
+const matchId = '00000000-0000-4000-8000-000000000011'
+const start = { matchId, seat: 0, kind: 'start', playerId: '1'.repeat(64), displayName: 'Fixture', startedAt: 1796655599000, outcome: null, finishReason: null, score: null }
+const other = { ...start, seat: 1, playerId: null, displayName: null }
+const named = { ...start, kind: 'result', outcome: 'win', score: 444, finishReason: 'heart' }
+const key = x => queueRankingEvent(x)[0]
+const memory = (...events) => {
+  const rows = new Map(events.map(queueRankingEvent))
+  return {
+    rows,
+    list: async ({ prefix, limit }) => new Map([...rows].sort().filter(([k]) => k.startsWith(prefix)).slice(0, limit)),
+    get: async k => rows.get(k),
+    put: async (k, v) => rows.set(k, v),
+    delete: async k => rows.delete(k),
+  }
+}
+test('default OFF, exactly one transport, two seats and persisted canonical ranking record', async () => {
+  const rows = new Map(), calls = []
+  const accept = e => {
+    const old = rows.get(key(e))
+    if (old) assert.deepEqual(old, e)
+    rows.set(key(e), e)
+  }
+  const sender = async (url, req) => {
+    assert.equal(url.hostname, 'db.invalid')
+    assert.equal(req.headers['X-Songen3-Ranking-Key'], env.RANKING_INGEST_KEY)
+    const body = JSON.parse(req.body)
+    calls.push([url.pathname.split('/').pop(), body])
+    if (body.p_events) {
+      for (const event of body.p_events) accept(event)
+      return Response.json({ items: { 1:'accepted', 2:'accepted' } })
+    }
+    if (body.p_event.kind === 'result') assert.ok(rows.has(key(start)))
+    accept(body.p_event)
+    return Response.json(true)
+  }
+  assert.equal(batchStartsEnabled(env), false)
+  await flushRankingEvents(memory(start, other), env, sender, 0)
+  assert.equal(calls.length, 2)
+  const retryOldAndNew = memory(start, other, named)
+  await flushRankingEvents(retryOldAndNew, batch, sender, 60000)
+  assert.deepEqual(calls.slice(2), [
+    ['submit_songen3_online_starts_batch_v1', { p_events: [start, other] }],
+    ['submit_songen3_online_event', { p_event: named }],
+  ])
+  assert.equal(retryOldAndNew.rows.size, 0)
+  assert.equal([...rows.values()].filter(e => e.kind === 'start').length, 2)
+  assert.equal([...rows.values()].find(e => e.kind === 'result').score, 444)
+})
+test('lost response and invalid ack leave persistent outbox; backoff gates resends', async () => {
+  const qs = memory(start, other, named)
+  const calls = []
+  const sender = async (_url, req) => {
+    const body = JSON.parse(req.body)
+    calls.push(body)
+    if (calls.length === 1) throw Error('local mock response loss')
+    if (calls.length === 2) return Response.json({ items: { 1:'accepted' } })
+    if (body.p_events) return Response.json({ items: { 1:'accepted', 2:'accepted' } })
+    return Response.json(true)
+  }
+  await flushRankingEvents(qs, batch, sender, 0)
+  await flushRankingEvents(qs, batch, sender, 50000)
+  assert.equal(calls.length, 1)
+  assert.equal(qs.rows.get(key(named)), named)
+  await flushRankingEvents(qs, batch, sender, 76000)
+  assert.equal(qs.rows.get(key(start)), start)
+  await flushRankingEvents(qs, batch, sender, 230000)
+  assert.deepEqual(calls.slice(0, 3), Array(3).fill({ p_events: [start, other] }))
+  assert.deepEqual(calls[3], { p_event: named })
+  assert.equal(qs.rows.size, 0)
+})
+test('confirmed invalid start is retained and blocks only its score across rollback', async () => {
+  const qs = memory(start, other, named)
+  const calls = []
+  const sender = async (_url, req) => {
+    calls.push(JSON.parse(req.body))
+    return Response.json({ items: { 1:'rejected', 2:'accepted' } })
+  }
+  await flushRankingEvents(qs, batch, sender, 0)
+  await flushRankingEvents(qs, env, sender, 60000)
+  assert.equal(calls.length, 1)
+  assert.equal(qs.rows.get(key(start).replace('ranking:', 'ranking-held:')), start)
+  assert.equal(qs.rows.get(key(named).replace('ranking:', 'ranking-held:')), named)
+  assert.equal(qs.rows.size, 2)
+})
+
+test('batch off when absent or explicitly false; explicit true cannot batch with legacy server credentials', async () => {
+  const oldEnv = { ...env, RANKING_PUBLISHABLE_KEY: undefined, RANKING_INGEST_KEY: undefined, RANKING_API_KEY: 'sb_secret_fixture' }
+  for (const disabled of [env, { ...env, RANKING_START_BATCH: 'false' }, { ...oldEnv, RANKING_START_BATCH: 'true' }]) {
+    const qs = memory(start, other, named)
+    const requests = []
+    assert.equal(batchStartsEnabled(disabled), false)
+    const sender = async (url, req) => {
+      assert.equal(url.hostname, 'db.invalid')
+      requests.push({ endpoint: url.pathname.split('/').pop(), body: JSON.parse(req.body) })
+      return Response.json(true)
+    }
+    await flushRankingEvents(qs, disabled, sender, 1)
+    await flushRankingEvents(qs, disabled, sender, 2)
+    const endpoint = disabled.RANKING_API_KEY ? 'record_songen3_online_event' : 'submit_songen3_online_event'
+    assert.equal(qs.rows.size, 0)
+    assert.deepEqual(requests.map(r => r.endpoint), [endpoint, endpoint, endpoint])
+    assert.deepEqual(requests.map(r => r.body), [start, other, named].map(p_event => ({ p_event })))
+  }
+})
+
+test('actual MatchRoom does not mark a held result sent when its start and finish were queued together', async () => {
+  const result = { matchId, rankingStatus: 'pending' }
+  const db = memory()
+  const writes = []
+  const set = db.put
+  db.put = async (key, value) => {
+    if (typeof key === 'object') {
+      writes.push(Object.keys(key))
+      for (const [record, event] of Object.entries(key)) await set(record, event)
+      return
+    }
+    await set(key, value)
+  }
+  const fake = {
+    ctx: { storage: db, abort: assert.fail, getWebSockets: () => [] },
+    session: {
+      data: { history: { [matchId]: { result, memberHashes: [] } }, members: [], phase: 'finished' },
+      events: [start, other, named],
+      matchId,
+      result: () => result,
+      drainEvents() { this.events.splice(0) },
+    },
+    env: batch, retryAt: null,
+    async schedule() {},
+    async commit() { return MatchRoom.prototype.commit.call(this) },
+    async refreshRanking() { return MatchRoom.prototype.refreshRanking.call(this) },
+  }
+
+  await fake.commit()
+  assert.equal(result.rankingStatus, 'pending')
+  assert.deepEqual(writes[0], ['room', key(start), key(other), key(named)])
+  await flushRankingEvents(db, batch, async (url, req) => {
+    assert.equal(url.pathname.split('/').pop(), 'submit_songen3_online_starts_batch_v1')
+    assert.deepEqual(JSON.parse(req.body), { p_events: [start, other] })
+    return Response.json({ items: { 1:'rejected', 2:'accepted' } })
+  }, 60000)
+  assert.equal((await db.list({ prefix: 'ranking:' })).size, 0)
+  assert.equal(db.rows.get(key(named).replace('ranking:', 'ranking-held:')), named)
+  await fake.refreshRanking()
+  assert.equal(result.rankingStatus, 'pending')
+  await fake.commit()
+  assert.equal(result.rankingStatus, 'pending')
+  assert.equal(db.rows.get('room').history[matchId].result.rankingStatus, 'pending')
+})
