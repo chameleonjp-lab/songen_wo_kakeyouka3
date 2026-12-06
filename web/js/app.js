@@ -6,7 +6,8 @@ import { clearReservation, createMatchClient, exitTokenForSeat, loadSession, que
 import { $, FACES, createBoard, createPhoto, renderHud, renderPlayers, timeLeft } from "./view.js";
 import { createKeyboardSettings } from "./keyboard.js";
 import { createRoomList } from "./room-list.js";
-import { dignityResult, dignityText, formatScore, outcomeText, showAnnouncement, showScore } from "./result-view.js";
+import { dignityResult, showAnnouncement, showScore } from "./result-view.js";
+import { clearResultImage, shareResultImage } from "./result-image.js";
 
 const publicUrl = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
 const rankingUrl = "https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=songen_wo_kakeyouka3_online";
@@ -90,6 +91,7 @@ function showScreen(name) {
     if ($("#forfeit-dialog").open) $("#forfeit-dialog").close();
   }
   const changed = shown !== name;
+  if (shown === "score" && changed) clearResultImage();
   if (changed && shown === "register") roomList.close();
   shown = name;
   clearTimeout(photoTimer);
@@ -615,15 +617,7 @@ $("#invite-share").addEventListener("click", () => {
     "私と尊厳を賭けようよ！", `ルームID：${session.code}`, "#尊厳を賭けようか3", invite.href
   ].join("\n")));
 });
-$("#score-share").addEventListener("click", () => {
-  if (!result || !session) return;
-  const seat = session.seat;
-  const caption = dignityText(result, seat);
-  window.location.assign(shareLink(t("scoreText", {
-    p0: t("title"), p1: outcomeText(result, seat), p2: formatScore(result.scoreBySeat[seat]),
-    p3: publicUrl, p4: caption ? caption + "\n" : "",
-  })));
-});
+$("#score-share").addEventListener("click", shareResultImage);
 $("#reload-lobby").addEventListener("click", () => {
   saveSession(session);
   window.location.reload();

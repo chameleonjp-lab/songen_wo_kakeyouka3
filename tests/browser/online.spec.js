@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 const publicUrl = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
 const view = (page, name) => page.locator(`[data-screen="${name}"]`);
@@ -195,15 +196,36 @@ test("two independent players can play, reload, keep the final board, and rematc
     await capture(host, "05-announcement");
     await host.locator("#show-score").click();
     await guest.locator("#show-score").click();
-    await expect(host.locator("#score-actions > :visible")).toHaveText(["ルームに戻る", "Xに結果をシェア", "ホーム"]);
-    await expect(guest.locator("#score-actions > :visible")).toHaveCount(3);
+    await expect(host.locator("#score-actions > button:visible")).toHaveText(["ルームに戻る", "Xに結果をシェア", "ホーム"]);
+    await expect(guest.locator("#score-actions > button:visible")).toHaveCount(3);
     await expect(guest.locator("#return-to-room")).toBeVisible();
     await expect(host.locator("#score-breakdown > div")).toHaveCount(9);
     await expect(host.locator("#ranking-status")).toBeHidden();
     await expect(host.locator("#score-reason")).toHaveText("Gastの尊厳を少し破壊した");
     const scoreShare = host.getByRole("button", { name: "Xに結果をシェア" });
     await expectShareColors(scoreShare);
-    const hostShare = await sharedText(host, scoreShare);
+    const save = host.locator("#score-image-save");
+    await expect(save).toHaveAttribute("href", /^blob:/);
+    const expectedImage = await save.evaluate(async link => Array.from(new Uint8Array(
+      await (await fetch(link.href)).arrayBuffer(),
+    )));
+    expect(expectedImage.slice(0, 8)).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
+    await host.evaluate(() => {
+      Object.defineProperty(navigator, "canShare", { configurable: true, value: () => false });
+      window.resultComposerCalls = [];
+      window.open = (...args) => { window.resultComposerCalls.push(args); return null; };
+    });
+    const [download] = await Promise.all([host.waitForEvent("download"), scoreShare.click()]);
+    expect(download.suggestedFilename()).toBe("songen3-result.png");
+    expect(await readFile(await download.path())).toEqual(Buffer.from(expectedImage));
+    await expect(host.locator("#score-image-panel")).toHaveAttribute("open", "");
+    const calls = await host.evaluate(() => window.resultComposerCalls);
+    expect(calls).toHaveLength(1);
+    const [href, target, features] = calls[0];
+    expect(href).toMatch(composer);
+    expect(target).toBe("_blank");
+    expect(features).toContain("noopener");
+    const hostShare = new URL(href).searchParams.get("text");
     await expect(view(host, "score")).toBeVisible();
     expect(hostShare).toContain(`勝利・スコア ${await host.locator("#score-value").textContent()}`);
     expect(hostShare.split("\n")).toContain("Gastの尊厳を少し破壊した");
