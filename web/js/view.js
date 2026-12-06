@@ -94,26 +94,12 @@ function place(node, x, y) {
   if (node.style.top !== top) node.style.top = top;
 }
 
-function renderFighter(drawing, player, opponent, simulationTimeMs, final) {
-  const hidden = !player;
-  if (drawing.root.hidden !== hidden) drawing.root.hidden = hidden;
-  if (!player) return;
-  const { root, name, parts } = drawing;
+/** Read the same character glyphs and posture used by the result photograph. */
+export function fighterAppearance(player, opponent) {
+  if (!player) return null;
   const broken = key => player.parts?.[key]?.broken ?? false;
   const front = opponent?.x >= player.x ? "right" : "left";
   const back = front === "right" ? "left" : "right";
-
-  if (!final) {
-    place(root, player.x, player.y);
-    // Use the rows from this server snapshot, including during a rolling update.
-    if (player.partPositions?.head && player.partPositions?.leftFoot) {
-      root.style.setProperty("--head-y", (player.partPositions.head.y - player.y) + "px");
-      root.style.setProperty("--feet-y", (player.partPositions.leftFoot.y - player.y) + "px");
-    }
-  }
-  data(root, "posture", player.posture);
-  data(root, "hit", !final && player.hitInvulnerableUntil > simulationTimeMs);
-  text(name, displayName(player, player.seat));
 
   const shown = {
     head: broken("head") ? "💩" : faceGlyph(player),
@@ -138,12 +124,44 @@ function renderFighter(drawing, player, opponent, simulationTimeMs, final) {
     shown[`${front}Foot`] = shown[`${back}Foot`];
     shown[`${back}Foot`] = "";
   }
-  for (const [part, node] of Object.entries(parts)) {
-    data(node, "broken", broken(part));
-    if (player.parts?.[part]) data(node, "damage", player.parts[part].damage);
-    data(node, "guard", guarding && part === frontArm);
-    data(node, "front", !final && part === `${front}Foot`);
-    text(node, shown[part]);
+  return {
+    posture: player.posture,
+    front,
+    parts: cells.map((part) => part ? {
+      part, glyph: shown[part], broken: broken(part), damage: player.parts?.[part]?.damage,
+      guard: guarding && part === frontArm,
+    } : null),
+  };
+}
+
+function renderFighter(drawing, player, opponent, simulationTimeMs, final) {
+  const hidden = !player;
+  if (drawing.root.hidden !== hidden) drawing.root.hidden = hidden;
+  if (!player) return;
+  const { root, name, parts } = drawing;
+  const appearance = fighterAppearance(player, opponent);
+
+  if (!final) {
+    place(root, player.x, player.y);
+    // Use the rows from this server snapshot, including during a rolling update.
+    if (player.partPositions?.head && player.partPositions?.leftFoot) {
+      root.style.setProperty("--head-y", (player.partPositions.head.y - player.y) + "px");
+      root.style.setProperty("--feet-y", (player.partPositions.leftFoot.y - player.y) + "px");
+    }
+  }
+  data(root, "posture", player.posture);
+  data(root, "hit", !final && player.hitInvulnerableUntil > simulationTimeMs);
+  text(name, displayName(player, player.seat));
+
+  for (const detail of appearance.parts) {
+    if (!detail) continue;
+    const { part, glyph, broken, damage, guard } = detail;
+    const node = parts[part];
+    data(node, "broken", broken);
+    if (player.parts?.[part]) data(node, "damage", damage);
+    data(node, "guard", guard);
+    data(node, "front", !final && part === `${appearance.front}Foot`);
+    text(node, glyph);
   }
 }
 

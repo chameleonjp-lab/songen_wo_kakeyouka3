@@ -73,9 +73,12 @@ export function paintResultImage(data){
  // preserving every grapheme and giving the two cards one common height.
  const top=y,gap=20,boxW=(content-gap)/2,inset=24;
  let end=top;
+ const havePhoto=data.players.some(p=>Boolean(p.appearance));
+ const photoTop=top+16, photoSize=64, photoHeight=photoSize*3;
+
  for(const [i,p] of data.players.entries()){
   const x=left+i*(boxW+gap);
-  y=top+16;
+  y=havePhoto ? photoTop+photoHeight+16 : top+16;
   paint(p.role,x+inset,25,gold,720,boxW-2*inset);
   paint(p.identity,x+inset,30,ink,750,boxW-2*inset);
   end=Math.max(end,y);
@@ -119,6 +122,32 @@ export function paintResultImage(data){
  };
  panel(50,44,W-100,H-88,32,"#ffffff14","#ffffff2e");
  for(const x of panels)panel(x,top,boxW,end-top,17,"#ffffff14");
+ if(havePhoto){
+  const emoji=getComputedStyle(document.querySelector(".photo") ?? document.documentElement)
+    .getPropertyValue("--emoji").trim() || '"Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", system-ui, sans-serif';
+  for(const [i,player] of data.players.entries()){
+   const appearance=player.appearance;
+   if(!appearance)continue;
+   const mx=panels[i]+boxW/2, my=photoTop+photoHeight/2;
+   glow(mx,my,110,"#f7d66b25");
+   for(const [cell,part] of appearance.parts.entries()){
+    if(!part?.glyph)continue;
+    const foot=part.part==="leftFoot"||part.part==="rightFoot";
+    const x=mx+(cell%3-1-(foot ? .5 : 0))*photoSize;
+    const yy=my+(Math.floor(cell/3)-1)*photoSize;
+    ctx.save();
+    ctx.translate(x,yy);
+    ctx.scale(part.guard?1.1:1,(appearance.posture==="crouch" ? .92 : 1)*(part.guard?1.1:1));
+    ctx.font=`${photoSize*.87}px ${emoji}`;
+    ctx.textAlign="center";ctx.textBaseline="middle";ctx.fillStyle=ink;
+    ctx.shadowColor=part.guard?gold:part.part==="heart"?"#ff646380":"#0009";
+    ctx.shadowBlur=part.guard?8:part.part==="heart"?5:8;
+    ctx.shadowOffsetY=part.guard||part.part==="heart"?0:6;
+    ctx.fillText(part.glyph,0,0);
+    ctx.restore();
+   }
+  }
+ }
  ctx.strokeStyle="#ffffff2e";ctx.lineWidth=1.5;
  for(const sy of separators){ctx.beginPath();ctx.moveTo(left,sy);ctx.lineTo(right,sy);ctx.stroke();}
  ctx.textBaseline="top";

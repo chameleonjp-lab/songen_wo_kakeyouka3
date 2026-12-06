@@ -1,4 +1,4 @@
-import { $, displayName } from "./view.js";
+import { $, displayName, fighterAppearance } from "./view.js";
 import { language, t } from "./i18n.js";
 import { opponentLabel, prepareResultImage } from "./result-image.js";
 
@@ -71,10 +71,14 @@ export function breakdownRows(result, seat) {
 }
 
 export function shareSnapshot(result, seat) {
+  const snapshot = result.finalSnapshot;
+  const finalPlayers = snapshot && (!snapshot.matchId || snapshot.matchId === result.matchId)
+    ? snapshot.players ?? [] : [];
   const players = [seat, 1 - seat].map((s, i) => ({
     role: i === 0 ? t("you") : opponentLabel(),
     identity: displayName(result.players?.[s], s),
     score: formatScore(result.scoreBySeat[s]),
+    appearance: fighterAppearance(finalPlayers[s], finalPlayers[1 - s]),
   }));
   const rows = Number.isFinite(result.scoreBySeat[seat]) && result.statsBySeat?.[seat] ? breakdownRows(result, seat) : [];
   const url = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
