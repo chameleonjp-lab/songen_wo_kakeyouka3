@@ -439,3 +439,10 @@ dialog::backdrop { background: #08090bc9; }
 
   .face-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 }
+
+.score-participants { display:grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap:8px; }
+.score-participants > div { min-width:0; padding:9px; background:var(--panel); border-radius:8px; display:grid; gap:3px; }
+.score-participants span { color:var(--accent); }
+.score-participants strong { overflow-wrap:anywhere; }
+.score-image-options summary { min-height:44px; padding-block:10px; cursor:pointer; }
+.score-image-options a:not([hidden]) { display:inline-flex; padding:10px 5px; min-height:44px; color:var(--accent); align-items:center; }

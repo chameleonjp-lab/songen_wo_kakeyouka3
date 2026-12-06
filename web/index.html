@@ -180,12 +180,19 @@
           <p id="score-reason" class="muted"></p>
           <p id="score-value" class="score-value"></p>
         </div>
+        <div class="score-participants" id="score-participants"></div>
         <dl id="score-breakdown" class="breakdown"></dl>
         <p id="ranking-status" class="status" role="status" hidden></p>
         <p id="score-status" class="status" role="status"></p>
         <div id="score-actions" class="stack">
           <button id="return-to-room" class="primary" type="button" data-i18n="return">ルームに戻る</button>
           <button id="score-share" class="x-share" type="button" data-i18n="shareResult">Xに結果をシェア</button>
+          <details id="score-image-panel" class="score-image-options" hidden>
+            <summary></summary>
+            <p id="score-image-hint" class="muted" role="status"></p>
+            <a id="score-image-save" download="songen3-result.png" hidden></a>
+            <a id="score-image-intent" target="_blank" rel="noopener noreferrer"></a>
+          </details>
           <button type="button" data-home data-i18n="home">ホーム</button>
         </div>
       </div>

@@ -1,5 +1,6 @@
 import { $, displayName } from "./view.js";
 import { language, t } from "./i18n.js";
+import { opponentLabel, prepareResultImage } from "./result-image.js";
 
 const outcomes = { win: "m036", loss: "m112", draw: "m113", interrupted: "interrupted" };
 
@@ -33,7 +34,7 @@ export function dignityText(result, seat) {
   return text + (details.headBroken ? (won ? "💪" : "💩💦") : "");
 }
 
-function reasonText(result, seat) {
+export function reasonText(result, seat) {
   if (result.reason === "interrupted") return "";
   if (result.reason === "points") {
     return [t("points"), dignityText(result, seat)].filter(Boolean).join(" ");
@@ -53,7 +54,7 @@ export function showAnnouncement(result, seat, board) {
   board.render(result.finalSnapshot);
 }
 
-function breakdownRows(result, seat) {
+export function breakdownRows(result, seat) {
   const stats = result.statsBySeat[seat];
   const won = result.outcomeBySeat[seat] === "win";
   return [
@@ -67,6 +68,23 @@ function breakdownRows(result, seat) {
     ["hitsOnOwnBrokenParts", stats.playerBrokenPartHits, -300],
     ["m046", stats.elapsedSec, -10]
   ];
+}
+
+export function shareSnapshot(result, seat) {
+  const players = [seat, 1 - seat].map((s, i) => ({
+    role: i === 0 ? t("you") : opponentLabel(),
+    identity: displayName(result.players?.[s], s),
+    score: formatScore(result.scoreBySeat[s]),
+  }));
+  const rows = Number.isFinite(result.scoreBySeat[seat]) && result.statsBySeat?.[seat] ? breakdownRows(result, seat) : [];
+  const url = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
+  const outcome = outcomeText(result, seat), reason = reasonText(result, seat), title = t("title");
+  const caption = dignityText(result, seat);
+  const textWithUrl = t("scoreText", {p0:title,p1:outcome,p2:players[0].score,p3:url,p4:caption?caption+"\n":""});
+  const text = textWithUrl.replace(url, "").trim();
+  const intent = new URL("https://twitter.com/intent/tweet");
+  intent.searchParams.set("text",textWithUrl);
+  return {players,title,outcome,reason,breakdownLabel:t("scoreTitle"),url,text,intent:intent.href,breakdown:rows.map(([key,count,weight])=>[t(key),`${formatScore(count)} × ${formatScore(weight)}`])};
 }
 
 export function showScore(result, seat, canReturn, rankingsPublic) {
@@ -91,6 +109,16 @@ export function showScore(result, seat, canReturn, rankingsPublic) {
       breakdown.append(row);
     }
   }
+  const data = shareSnapshot(result, seat);
+  const participants = $("#score-participants");
+  participants.replaceChildren(...data.players.map(player => {
+    const item = document.createElement("div"), role = document.createElement("span"), details = document.createElement("strong");
+    role.textContent = player.role;
+    details.textContent = `${player.identity} · ${player.score}`;
+    item.append(role,details);
+    return item;
+  }));
+  prepareResultImage(data);
   const rankingStatus = $("#ranking-status");
   rankingStatus.hidden = !rankingsPublic || result.rankingStatus !== "pending";
   rankingStatus.textContent = rankingStatus.hidden ? "" : t("rankingPending");
