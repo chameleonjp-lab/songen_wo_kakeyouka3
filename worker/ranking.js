@@ -160,6 +160,13 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
         if (response.status >= 500 || response.status === 429) break;
         continue;
       }
+      // The scoped writer returns a boolean receipt; a successful HTTP response
+      // alone does not transfer ownership of the saved start or result.
+      if (config.writerHeaders) {
+        let accepted = false;
+        try { accepted = await response.json() === true; } catch { /* No reliable receipt. */ }
+        if (!accepted) continue;
+      }
       await storage.delete(key);
       items.delete(key);
     } catch {

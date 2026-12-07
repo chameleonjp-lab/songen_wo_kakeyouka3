@@ -107,3 +107,45 @@ test('the scoped ranking writer verifies the credential and submits anonymous st
   await flushRankingEvents(storage, scoped, redirect);
   assert.equal(storage.records.has(key), true);
 });
+
+test('scoped HTTP success without a true acknowledgment retains the start and matching finish', async () => {
+  const scoped = {...env, RANKING_API_KEY: undefined,
+    RANKING_PUBLISHABLE_KEY: 'sb_publishable_test', RANKING_INGEST_KEY: 'a'.repeat(64)};
+  const storage=createStorage();
+  const start=queueRankingEvent(event);
+  const result=queueRankingEvent({...event,kind:'result'});
+  const independent=queueRankingEvent({...event,seat:1});
+  for(const [key,value] of [start,result,independent]) storage.records.set(key,value);
+  const sent=[];
+  let rejectReceipt=true;
+  const sender=async (_url,req)=>{
+    const value=JSON.parse(req.body).p_event;
+    sent.push([value.seat,value.kind]);
+    return Response.json(!rejectReceipt || value.seat===1);
+  };
+  await flushRankingEvents(storage,scoped,sender);
+  assert.deepEqual(sent,[[0,'start'],[1,'start']]);
+  assert.deepEqual([...storage.records.keys()],[start[0],result[0]]);
+  rejectReceipt=false;
+  await flushRankingEvents(storage,scoped,sender);
+  assert.deepEqual(sent,[[0,'start'],[1,'start'],[0,'start'],[0,'result']]);
+  assert.equal(storage.records.size,0);
+});
+
+test('malformed scoped success preserves the affected receipt without stalling another seat', async () => {
+  const scoped={...env,RANKING_API_KEY:undefined,RANKING_PUBLISHABLE_KEY:'sb_publishable_test',
+    RANKING_INGEST_KEY:'a'.repeat(64)};
+  const storage=createStorage();
+  const [first,start]=queueRankingEvent(event);
+  const [second,other]=queueRankingEvent({...event,seat:1});
+  storage.records.set(first,start);
+  storage.records.set(second,other);
+  const seen=[];
+  await flushRankingEvents(storage,scoped,async (_url,req)=>{
+    const seat=JSON.parse(req.body).p_event.seat;
+    seen.push(seat);
+    return seat===0 ? new Response('not a receipt',{status:200}) : Response.json(true);
+  });
+  assert.deepEqual(seen,[0,1]);
+  assert.deepEqual([...storage.records.keys()],[first]);
+});
