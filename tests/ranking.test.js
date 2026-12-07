@@ -131,3 +131,21 @@ test('scoped HTTP success without a true acknowledgment retains the start and ma
   assert.deepEqual(sent,[[0,'start'],[1,'start'],[0,'start'],[0,'result']]);
   assert.equal(storage.records.size,0);
 });
+
+test('malformed scoped success preserves the affected receipt without stalling another seat', async () => {
+  const scoped={...env,RANKING_API_KEY:undefined,RANKING_PUBLISHABLE_KEY:'sb_publishable_test',
+    RANKING_INGEST_KEY:'a'.repeat(64)};
+  const storage=createStorage();
+  const [first,start]=queueRankingEvent(event);
+  const [second,other]=queueRankingEvent({...event,seat:1});
+  storage.records.set(first,start);
+  storage.records.set(second,other);
+  const seen=[];
+  await flushRankingEvents(storage,scoped,async (_url,req)=>{
+    const seat=JSON.parse(req.body).p_event.seat;
+    seen.push(seat);
+    return seat===0 ? new Response('not a receipt',{status:200}) : Response.json(true);
+  });
+  assert.deepEqual(seen,[0,1]);
+  assert.deepEqual([...storage.records.keys()],[first]);
+});
