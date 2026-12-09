@@ -2,6 +2,7 @@ export const RANKING_PREFIX = 'ranking:';
 export const RANKING_HELD_PREFIX = 'ranking-held:';
 const batchWriter = 'submit_songen3_online_starts_batch_v1';
 const batchRetryKey = 'ranking-batch-retry';
+const batchScanKey = 'ranking-batch-scan';
 const batchMaxBackoff = 900_000;
 const batchPeriod = 60_000;
 const heldKey = key => RANKING_HELD_PREFIX + key.slice(RANKING_PREFIX.length);
@@ -88,14 +89,20 @@ export const batchStartsEnabled = env => env.RANKING_START_BATCH === 'true' &&
 async function flushStartBatch(storage, config, starts, sender, now) {
   const existing = await storage.get(batchRetryKey);
   if ((existing?.at ?? 0) > now) return;
-  const retry = async () => {
-    const attempts = (existing?.attempts ?? 0) + 1;
-    const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.min(attempts - 1, 4));
-    await storage.put(batchRetryKey, { attempts, at: now + delay * (1 + 0.25 * Math.random()) });
+  const retry = async ({ advanced = false, retryAfter = 0 } = {}) => {
+    const attempts = advanced ? 0 : (existing?.attempts ?? 0) + 1;
+    const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
+    await storage.put(batchRetryKey, { attempts, at: now + Math.max(retryAfter, delay * (1 + 0.25 * Math.random())) });
   };
+  let advanced = false;
   try {
     const response = await rpc(config, batchWriter, { p_events: starts.map(([, event]) => event) }, sender);
-    if (!response.ok) return retry();
+    if (!response.ok) {
+      const header = [429, 503].includes(response.status) ? response.headers?.get('retry-after')?.trim() ?? '' : '';
+      const requested = /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - now : 0;
+      const retryAfter = Number.isFinite(requested) ? Math.min(3_600_000, Math.max(0, requested)) : 0;
+      return retry({ retryAfter });
+    }
     const { items } = await response.json();
     const valid = new Set(['accepted', 'retry', 'rejected']);
     if (!items || Object.keys(items).length !== starts.length ||
@@ -104,7 +111,7 @@ async function flushStartBatch(storage, config, starts, sender, now) {
     let transient = false;
     for (const [i, [key, event]] of starts.entries()) {
       switch (items[String(i + 1)]) {
-        case 'accepted': await storage.delete(key); break;
+        case 'accepted': await storage.delete(key); advanced = true; break;
         case 'rejected':
           // Durable copy before removing from the automatic send path.
           await storage.put(heldKey(key), event);
@@ -113,18 +120,34 @@ async function flushStartBatch(storage, config, starts, sender, now) {
         case 'retry': transient = true; break;
       }
     }
-    if (transient) await retry();
+    if (transient) await retry({ advanced });
     else if (existing) await storage.delete(batchRetryKey);
   } catch {
-    await retry();
+    await retry({ advanced });
   }
+}
+
+// Scan bounded pages in key order instead of allowing unconfirmed result
+// events at the start of the queue to indefinitely hide a later play start.
+async function listBatchPage(storage) {
+  const limit = 12;
+  const marker = await storage.get(batchScanKey);
+  const startAfter = typeof marker === 'string' && marker.startsWith(RANKING_PREFIX) ? marker : undefined;
+  const query = { prefix: RANKING_PREFIX, limit: limit + 1 };
+  let rows = await storage.list(startAfter ? { ...query, startAfter } : query);
+  if (!rows.size && startAfter) rows = await storage.list(query);
+  const page = [...rows].slice(0, limit);
+  if (rows.size > limit) await storage.put(batchScanKey, page.at(-1)[0]);
+  else if (marker !== undefined) await storage.delete(batchScanKey);
+  return new Map(page);
 }
 
 export async function flushRankingEvents(storage, env, sender = fetch, now = Date.now()) {
   const config = connection(env);
   if (!config) return { configured: false };
-  const items = await storage.list({ prefix: RANKING_PREFIX, limit: 12 });
-  if (batchStartsEnabled(env)) {
+  const batched = batchStartsEnabled(env);
+  const items = batched ? await listBatchPage(storage) : await storage.list({ prefix: RANKING_PREFIX, limit: 12 });
+  if (batched) {
     const starts = [...items].filter(([, event]) => event.kind === 'start');
     if (starts.length) await flushStartBatch(storage, config, starts, sender, now);
     // Re-read once so scores are sent only for a proven start.

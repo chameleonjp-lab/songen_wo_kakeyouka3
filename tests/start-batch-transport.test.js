@@ -19,7 +19,7 @@ const memory = (...events) => {
   const rows = new Map(events.map(queueRankingEvent))
   return {
     rows,
-    list: async ({ prefix, limit }) => new Map([...rows].sort().filter(([k]) => k.startsWith(prefix)).slice(0, limit)),
+    list: async ({ prefix, limit, startAfter }) => new Map([...rows].sort().filter(([k]) => k.startsWith(prefix) && (!startAfter || k > startAfter)).slice(0, limit)),
     get: async k => rows.get(k),
     put: async (k, v) => rows.set(k, v),
     delete: async k => rows.delete(k),
@@ -159,3 +159,105 @@ test('actual MatchRoom does not mark a held result sent when its start and finis
   assert.equal(result.rankingStatus, 'pending')
   assert.equal(db.rows.get('room').history[matchId].result.rankingStatus, 'pending')
 })
+
+test('partial start receipts reset cumulative failures without losing the unaccepted seat', async () => {
+  const qs=memory(start,other);
+  const calls=[];
+  const sender=async (_url,req)=>{
+    const body=JSON.parse(req.body);calls.push(body);
+    if(calls.length<=2) return new Response(null,{status:503});
+    if(calls.length===3) return Response.json({items:{1:'accepted',2:'retry'}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,0);
+  await flushRankingEvents(qs,batch,sender,76000);
+  await flushRankingEvents(qs,batch,sender,230000);
+  assert.equal(qs.rows.has(key(start)),false);
+  assert.equal(qs.rows.get(key(other)),other);
+  await flushRankingEvents(qs,batch,sender,289999);
+  assert.equal(calls.length,3);
+  await flushRankingEvents(qs,batch,sender,306000);
+  assert.deepEqual(calls[3],{p_events:[other]});
+  assert.equal(qs.rows.has(key(other)),false);
+});
+test('429 honors numeric Retry-After without writing or discarding an unaccepted start', async () => {
+  const qs=memory(start);
+  const calls=[];
+  const sender=async (_url,req)=>{
+    calls.push(JSON.parse(req.body));
+    if(calls.length===1) return new Response(null,{status:429,headers:{'retry-after':'120'}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,0);
+  await flushRankingEvents(qs,batch,sender,119999);
+  assert.equal(calls.length,1);
+  assert.equal(qs.rows.get(key(start)),start);
+  await flushRankingEvents(qs,batch,sender,120000);
+  assert.deepEqual(calls,[{p_events:[start]},{p_events:[start]}]);
+  assert.equal(qs.rows.has(key(start)),false);
+});
+
+test('accepted seat can register its result while the other start awaits its HTTP date', async () => {
+  const qs=memory(start,other,named), calls=[];
+  const now=Date.UTC(2026,11,9,7,50);
+  let n=0;
+  const sender=async (_url,req)=>{
+    const body=JSON.parse(req.body);calls.push(body);
+    if(!body.p_events) return Response.json(true);
+    if(++n===1) return Response.json({items:{1:'accepted',2:'retry'}});
+    if(n===2) return new Response(null,{status:503,headers:{'retry-after':new Date(now+200000).toUTCString()}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,now);
+  assert.deepEqual(calls,[{p_events:[start,other]},{p_event:named}]);
+  assert.equal(qs.rows.get(key(other)),other);
+  await flushRankingEvents(qs,batch,sender,now+76000);
+  await flushRankingEvents(qs,batch,sender,now+199999);
+  assert.equal(calls.length,3);
+  await flushRankingEvents(qs,batch,sender,now+200000);
+  assert.deepEqual(calls[3],{p_events:[other]});
+  assert.equal(qs.rows.size,0);
+});
+
+test('unconfirmed result retries do not starve a later start in the sorted durable queue', async () => {
+  const oldResults=Array.from({length:12},(_,i)=>({...named,
+    matchId:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0')}));
+  const newStart={...start,matchId:'10000000-0000-4000-8000-000000000011'};
+  const db=memory(...oldResults,newStart), requests=[];
+  const sender=async (_url,req)=>{
+    const payload=JSON.parse(req.body);
+    if(!payload.p_events)return Response.json(false);
+    requests.push(payload.p_events);
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(db,batch,sender,0);
+  await flushRankingEvents(db,batch,sender,60000);
+  assert.deepEqual(requests,[[newStart]]);
+  assert.equal(db.rows.has(key(newStart)),false);
+  assert.ok(oldResults.every(e=>db.rows.has(key(e))));
+  await flushRankingEvents(db,batch,sender,120000);
+  assert.deepEqual(requests,[[newStart]]);
+});
+
+test('a result on the following page waits for its own start receipt', async () => {
+  const old=Array.from({length:11},(_,i)=>({...named,
+    matchId:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0')}));
+  const freshStart={...start,matchId:'10000000-0000-4000-8000-000000000012'};
+  const freshResult={...named,matchId:freshStart.matchId};
+  const db=memory(...old,freshStart,freshResult);
+  let requests=0, scored=0;
+  const sender=async (_url,req)=>{
+    const p=JSON.parse(req.body);
+    if(p.p_events) return Response.json({items:{1:++requests===1?'retry':'accepted'}});
+    if(p.p_event.matchId===freshStart.matchId){scored++;return Response.json(true);}
+    return Response.json(false);
+  };
+  await flushRankingEvents(db,batch,sender,0);
+  await flushRankingEvents(db,batch,sender,60000);
+  assert.equal(scored,0);
+  assert.equal(db.rows.get(key(freshResult)),freshResult);
+  await flushRankingEvents(db,batch,sender,120000);
+  assert.equal(requests,2);
+  await flushRankingEvents(db,batch,sender,180000);
+  assert.equal(scored,1);
+});
