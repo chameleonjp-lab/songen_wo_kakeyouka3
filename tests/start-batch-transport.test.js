@@ -159,3 +159,40 @@ test('actual MatchRoom does not mark a held result sent when its start and finis
   assert.equal(result.rankingStatus, 'pending')
   assert.equal(db.rows.get('room').history[matchId].result.rankingStatus, 'pending')
 })
+
+test('partial start receipts reset cumulative failures without losing the unaccepted seat', async () => {
+  const qs=memory(start,other);
+  const calls=[];
+  const sender=async (_url,req)=>{
+    const body=JSON.parse(req.body);calls.push(body);
+    if(calls.length<=2) return new Response(null,{status:503});
+    if(calls.length===3) return Response.json({items:{1:'accepted',2:'retry'}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,0);
+  await flushRankingEvents(qs,batch,sender,76000);
+  await flushRankingEvents(qs,batch,sender,230000);
+  assert.equal(qs.rows.has(key(start)),false);
+  assert.equal(qs.rows.get(key(other)),other);
+  await flushRankingEvents(qs,batch,sender,289999);
+  assert.equal(calls.length,3);
+  await flushRankingEvents(qs,batch,sender,306000);
+  assert.deepEqual(calls[3],{p_events:[other]});
+  assert.equal(qs.rows.has(key(other)),false);
+});
+test('429 honors numeric Retry-After without writing or discarding an unaccepted start', async () => {
+  const qs=memory(start);
+  const calls=[];
+  const sender=async (_url,req)=>{
+    calls.push(JSON.parse(req.body));
+    if(calls.length===1) return new Response(null,{status:429,headers:{'retry-after':'120'}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,0);
+  await flushRankingEvents(qs,batch,sender,119999);
+  assert.equal(calls.length,1);
+  assert.equal(qs.rows.get(key(start)),start);
+  await flushRankingEvents(qs,batch,sender,120000);
+  assert.deepEqual(calls,[{p_events:[start]},{p_events:[start]}]);
+  assert.equal(qs.rows.has(key(start)),false);
+});

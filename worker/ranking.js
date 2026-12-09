@@ -88,23 +88,28 @@ export const batchStartsEnabled = env => env.RANKING_START_BATCH === 'true' &&
 async function flushStartBatch(storage, config, starts, sender, now) {
   const existing = await storage.get(batchRetryKey);
   if ((existing?.at ?? 0) > now) return;
-  const retry = async () => {
-    const attempts = (existing?.attempts ?? 0) + 1;
-    const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.min(attempts - 1, 4));
-    await storage.put(batchRetryKey, { attempts, at: now + delay * (1 + 0.25 * Math.random()) });
+  const retry = async ({ advanced = false, retryAfter = 0 } = {}) => {
+    const attempts = advanced ? 0 : (existing?.attempts ?? 0) + 1;
+    const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
+    await storage.put(batchRetryKey, { attempts, at: now + Math.max(retryAfter, delay * (1 + 0.25 * Math.random())) });
   };
   try {
     const response = await rpc(config, batchWriter, { p_events: starts.map(([, event]) => event) }, sender);
-    if (!response.ok) return retry();
+    if (!response.ok) {
+      const header = [429, 503].includes(response.status) ? response.headers?.get('retry-after')?.trim() ?? '' : '';
+      const requested = /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - now : 0;
+      const retryAfter = Number.isFinite(requested) ? Math.min(3_600_000, Math.max(0, requested)) : 0;
+      return retry({ retryAfter });
+    }
     const { items } = await response.json();
     const valid = new Set(['accepted', 'retry', 'rejected']);
     if (!items || Object.keys(items).length !== starts.length ||
         starts.some((_, i) => !valid.has(items[String(i + 1)]))) return retry();
 
-    let transient = false;
+    let transient = false, advanced = false;
     for (const [i, [key, event]] of starts.entries()) {
       switch (items[String(i + 1)]) {
-        case 'accepted': await storage.delete(key); break;
+        case 'accepted': await storage.delete(key); advanced = true; break;
         case 'rejected':
           // Durable copy before removing from the automatic send path.
           await storage.put(heldKey(key), event);
@@ -113,7 +118,7 @@ async function flushStartBatch(storage, config, starts, sender, now) {
         case 'retry': transient = true; break;
       }
     }
-    if (transient) await retry();
+    if (transient) await retry({ advanced });
     else if (existing) await storage.delete(batchRetryKey);
   } catch {
     await retry();
