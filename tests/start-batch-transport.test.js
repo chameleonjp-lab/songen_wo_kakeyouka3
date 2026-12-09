@@ -196,3 +196,25 @@ test('429 honors numeric Retry-After without writing or discarding an unaccepted
   assert.deepEqual(calls,[{p_events:[start]},{p_events:[start]}]);
   assert.equal(qs.rows.has(key(start)),false);
 });
+
+test('accepted seat can register its result while the other start awaits its HTTP date', async () => {
+  const qs=memory(start,other,named), calls=[];
+  const now=Date.UTC(2026,11,9,7,50);
+  let n=0;
+  const sender=async (_url,req)=>{
+    const body=JSON.parse(req.body);calls.push(body);
+    if(!body.p_events) return Response.json(true);
+    if(++n===1) return Response.json({items:{1:'accepted',2:'retry'}});
+    if(n===2) return new Response(null,{status:503,headers:{'retry-after':new Date(now+200000).toUTCString()}});
+    return Response.json({items:{1:'accepted'}});
+  };
+  await flushRankingEvents(qs,batch,sender,now);
+  assert.deepEqual(calls,[{p_events:[start,other]},{p_event:named}]);
+  assert.equal(qs.rows.get(key(other)),other);
+  await flushRankingEvents(qs,batch,sender,now+76000);
+  await flushRankingEvents(qs,batch,sender,now+199999);
+  assert.equal(calls.length,3);
+  await flushRankingEvents(qs,batch,sender,now+200000);
+  assert.deepEqual(calls[3],{p_events:[other]});
+  assert.equal(qs.rows.size,0);
+});

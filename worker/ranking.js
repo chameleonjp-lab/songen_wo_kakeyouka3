@@ -93,6 +93,7 @@ async function flushStartBatch(storage, config, starts, sender, now) {
     const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
     await storage.put(batchRetryKey, { attempts, at: now + Math.max(retryAfter, delay * (1 + 0.25 * Math.random())) });
   };
+  let advanced = false;
   try {
     const response = await rpc(config, batchWriter, { p_events: starts.map(([, event]) => event) }, sender);
     if (!response.ok) {
@@ -106,7 +107,7 @@ async function flushStartBatch(storage, config, starts, sender, now) {
     if (!items || Object.keys(items).length !== starts.length ||
         starts.some((_, i) => !valid.has(items[String(i + 1)]))) return retry();
 
-    let transient = false, advanced = false;
+    let transient = false;
     for (const [i, [key, event]] of starts.entries()) {
       switch (items[String(i + 1)]) {
         case 'accepted': await storage.delete(key); advanced = true; break;
@@ -121,7 +122,7 @@ async function flushStartBatch(storage, config, starts, sender, now) {
     if (transient) await retry({ advanced });
     else if (existing) await storage.delete(batchRetryKey);
   } catch {
-    await retry();
+    await retry({ advanced });
   }
 }
 
