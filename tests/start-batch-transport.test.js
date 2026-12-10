@@ -267,37 +267,40 @@ test('a result on the following page waits for its own start receipt', async () 
 });
 
 test('room alarms preserve the same seat event and spread retries after the server floor',async()=>{
- const realNow=Date.now,realRandom=Math.random,realFetch=globalThis.fetch;
- const sentAt=[];
- try {
- for(const sample of [0,0.5,0.9999]){
-  let now=0, alarm=null; const requests=[];
-  Date.now=()=>now; Math.random=()=>sample;
-  const event={kind:'start',matchId:'00000000-0000-4000-8000-000000000042',seat:0,startedAt:42};
-  const record=queueRankingEvent(event); const rows=new Map([record]);
-  const storage={
-   get:async k=>rows.get(k),put:async(k,v)=>rows.set(k,v),delete:async k=>rows.delete(k),
-   list:async({prefix,limit,startAfter})=>new Map([...rows].sort().filter(([k])=>k.startsWith(prefix)&&(!startAfter||k>startAfter)).slice(0,limit)),
-   getAlarm:async()=>alarm,setAlarm:async value=>{alarm=value;},deleteAlarm:async()=>{alarm=null;},
-  };
-  const room={ctx:{storage,getWebSockets:()=>[]},listingRetryAt:null,retryAt:0,
-    env:{RANKINGS_PUBLIC:'true',RANKING_START_BATCH:'true',RANKING_SUPABASE_URL:'https://fixture.invalid',
-      RANKING_PUBLISHABLE_KEY:'sb_publishable_fixture',RANKING_INGEST_KEY:'d'.repeat(64)},
-    session:{phase:'finished',data:{members:[],history:{}},nextLobbyPresenceCheck:()=>Infinity,prune(){}},
-    run:async fn=>fn(),schedule:MatchRoom.prototype.schedule,refreshRanking:MatchRoom.prototype.refreshRanking};
-  globalThis.fetch=async (url,init)=>{
-   assert.equal(url.hostname,'fixture.invalid');
-   requests.push([now,JSON.parse(init.body)]);
-   return requests.length===1
-    ? new Response(null,{status:429,headers:{'retry-after':'120'}})
-    : Response.json({items:{1:'accepted'}});
-  };
-  await MatchRoom.prototype.alarm.call(room);
-  for(let i=0;alarm!==null&&i<8;i++){now=alarm;await MatchRoom.prototype.alarm.call(room);}
-  assert.deepEqual(requests.map(([,body])=>body),[{p_events:[event]},{p_events:[event]}]);
-  assert.equal(rows.has(record[0]),false);
-  sentAt.push(requests[1][0]);
- }
- assert.deepEqual(sentAt,[120000,122500,124999]);
- } finally {Date.now=realNow;Math.random=realRandom;globalThis.fetch=realFetch;}
+  const realNow=Date.now,realRandom=Math.random,realFetch=globalThis.fetch;
+  try {
+    for(const [serverFloor,expected] of [[120,[120000,122500,124999]],[3600,[3600000,3600000,3600000]]]){
+      const sentAt=[];
+      for(const sample of [0,0.5,0.9999]){
+        let now=0, alarm=null; const requests=[];
+        Date.now=()=>now; Math.random=()=>sample;
+        const event={kind:'start',matchId:'00000000-0000-4000-8000-000000000042',seat:0,startedAt:42};
+        const record=queueRankingEvent(event); const rows=new Map([record]);
+        const storage={
+         get:async k=>rows.get(k),put:async(k,v)=>rows.set(k,v),delete:async k=>rows.delete(k),
+         list:async({prefix,limit,startAfter})=>new Map([...rows].sort().filter(([k])=>k.startsWith(prefix)&&(!startAfter||k>startAfter)).slice(0,limit)),
+         getAlarm:async()=>alarm,setAlarm:async value=>{alarm=value;},deleteAlarm:async()=>{alarm=null;},
+        };
+        const room={ctx:{storage,getWebSockets:()=>[]},listingRetryAt:null,retryAt:0,
+          env:{RANKINGS_PUBLIC:'true',RANKING_START_BATCH:'true',RANKING_SUPABASE_URL:'https://fixture.invalid',
+            RANKING_PUBLISHABLE_KEY:'sb_publishable_fixture',RANKING_INGEST_KEY:'d'.repeat(64)},
+          session:{phase:'finished',data:{members:[],history:{}},nextLobbyPresenceCheck:()=>Infinity,prune(){}},
+          run:async fn=>fn(),schedule:MatchRoom.prototype.schedule,refreshRanking:MatchRoom.prototype.refreshRanking};
+        globalThis.fetch=async (url,init)=>{
+         assert.equal(url.hostname,'fixture.invalid');
+         requests.push([now,JSON.parse(init.body)]);
+         return requests.length===1
+          ? new Response(null,{status:429,headers:{'retry-after':String(serverFloor)}})
+          : Response.json({items:{1:'accepted'}});
+        };
+        await MatchRoom.prototype.alarm.call(room);
+        for(let i=0;alarm!==null&&i<70;i++){now=alarm;await MatchRoom.prototype.alarm.call(room);}
+        assert.deepEqual(requests.map(([,body])=>body),[{p_events:[event]},{p_events:[event]}]);
+        assert.equal(alarm,null,'no idle retry after acknowledgement');
+        assert.equal(rows.has(record[0]),false);
+        sentAt.push(requests[1][0]);
+      }
+      assert.deepEqual(sentAt,expected);
+    }
+  } finally {Date.now=realNow;Math.random=realRandom;globalThis.fetch=realFetch;}
 });
