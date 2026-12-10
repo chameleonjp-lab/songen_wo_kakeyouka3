@@ -88,11 +88,17 @@ export const batchStartsEnabled = env => env.RANKING_START_BATCH === 'true' &&
 
 async function flushStartBatch(storage, config, starts, sender, now) {
   const existing = await storage.get(batchRetryKey);
-  if ((existing?.at ?? 0) > now) return;
+  if ((existing?.at ?? 0) > now) return existing.at;
   const retry = async ({ advanced = false, retryAfter = 0 } = {}) => {
     const attempts = advanced ? 0 : (existing?.attempts ?? 0) + 1;
     const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
-    await storage.put(batchRetryKey, { attempts, at: now + Math.max(retryAfter, delay * (1 + 0.25 * Math.random())) });
+    const sample = Math.random();
+    const local = Math.ceil(delay * (1 + 0.25 * sample));
+    // Spread room alarms after the server floor; never retry below it or above the cap.
+    const spread = Math.min(5000, Math.max(0, 3_600_000 - retryAfter));
+    const at = now + (local > retryAfter ? local : retryAfter + Math.floor(sample * spread));
+    await storage.put(batchRetryKey, { attempts, at });
+    return at;
   };
   let advanced = false;
   try {
@@ -120,10 +126,10 @@ async function flushStartBatch(storage, config, starts, sender, now) {
         case 'retry': transient = true; break;
       }
     }
-    if (transient) await retry({ advanced });
-    else if (existing) await storage.delete(batchRetryKey);
+    if (transient) return retry({ advanced });
+    if (existing) await storage.delete(batchRetryKey);
   } catch {
-    await retry({ advanced });
+    return retry({ advanced });
   }
 }
 
@@ -149,7 +155,7 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
   const items = batched ? await listBatchPage(storage) : await storage.list({ prefix: RANKING_PREFIX, limit: 12 });
   if (batched) {
     const starts = [...items].filter(([, event]) => event.kind === 'start');
-    if (starts.length) await flushStartBatch(storage, config, starts, sender, now);
+    const startRetryAt = starts.length ? await flushStartBatch(storage, config, starts, sender, now) : undefined;
     // Re-read once so scores are sent only for a proven start.
     for (const [key, event] of items) {
       if (event.kind === 'start') continue;
@@ -165,7 +171,7 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
         } catch { break; }
       }
     }
-    return { configured: true };
+    return { configured: true, startRetryAt };
   }
   for (const [key, event] of items) {
     if (event.kind === 'result') {

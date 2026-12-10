@@ -693,8 +693,15 @@ export class MatchRoom {
       return due;
     });
     if (flush) {
-      await flushRankingEvents(this.ctx.storage, this.env);
-      await this.run(() => this.refreshRanking());
+      const { startRetryAt } = await flushRankingEvents(this.ctx.storage, this.env);
+      await this.run(async () => {
+        // Keep the existing result poll cadence; also wake at a nearer start retry.
+        // A server backoff for starts must not postpone independent result delivery.
+        if (this.retryAt !== null && Number.isSafeInteger(startRetryAt) && startRetryAt > Date.now()) {
+          this.retryAt = Math.min(this.retryAt, startRetryAt);
+        }
+        await this.refreshRanking();
+      });
     }
   }
 
