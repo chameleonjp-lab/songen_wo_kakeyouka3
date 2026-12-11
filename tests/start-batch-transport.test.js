@@ -347,8 +347,11 @@ for (const [label, config] of [['legacy', env], ['batch', batch]]) {
       Date.now = () => clock;
       Math.random = () => 0;
       try {
-        const send = async url => {
+        const recorded = [];
+        const send = async (url, init) => {
           assert.equal(url.hostname, 'db.invalid');
+          const envelope = JSON.parse(init.body);
+          recorded.push(label === 'batch' ? envelope.p_events : [envelope.p_event]);
           requests++;
           if (requests > 1) {
             return Response.json(label === 'batch' ? { items: { '1': 'accepted' } } : true);
@@ -365,7 +368,11 @@ for (const [label, config] of [['legacy', env], ['batch', batch]]) {
         clock = retryAt;
         await flushRankingEvents(storage, config, send);
         assert.equal(requests, 2);
+        assert.deepEqual(recorded, [[start], [start]], 'retry preserves the original match, seat and timestamp');
         assert.equal(storage.rows.has(key(start)), false);
+        clock += 120_000;
+        await flushRankingEvents(storage, config, send);
+        assert.equal(requests, 2, 'accepted start does not reappear on a later alarm');
       } finally {
         Date.now = before;
         Math.random = random;
