@@ -216,5 +216,5 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
       break;
     }
   }
-  return { configured: true, startRetryAt };
+  return startRetryAt === undefined ? { configured: true } : { configured: true, startRetryAt };
 }
