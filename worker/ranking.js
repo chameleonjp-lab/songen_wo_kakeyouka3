@@ -183,7 +183,12 @@ export async function flushRankingEvents(storage, env, sender = fetch, now, cloc
   const hold = await storage.get(legacyStartHoldKey);
   let startRetryAt = Number.isSafeInteger(hold) && hold > now ? hold : undefined;
   if (hold !== undefined && startRetryAt === undefined) await storage.delete(legacyStartHoldKey);
-  for (const [key, event] of items) {
+  // Stay within the same page budget, but an unrelated older result failing
+  // its write must not prevent this page's starts from being attempted.
+  const entries = [...items];
+  const ordered = [...entries.filter(([, event]) => event.kind === 'start'),
+    ...entries.filter(([, event]) => event.kind !== 'start')];
+  for (const [key, event] of ordered) {
     // An explicit overload wait applies to starts; results whose start was
     // already accepted remain independent, even if another room round is held.
     if (event.kind === 'start' && startRetryAt !== undefined) continue;

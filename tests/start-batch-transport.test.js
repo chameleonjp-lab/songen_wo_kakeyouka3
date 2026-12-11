@@ -423,3 +423,21 @@ test('legacy result across the page boundary waits through its own start Retry-A
   assert.equal(storage.rows.has(key(target)),false);
   assert.equal(storage.rows.has(key(result)),false);
 });
+
+test('a failing older result on the same legacy page does not block a fresh start', async () => {
+  const old=Array.from({length:11},(_,i)=>({...named,
+    matchId:'00000000-0000-4000-8000-'+String(i+1).padStart(12,'0')}));
+  const target={...start,matchId:'10000000-0000-4000-8000-000000000011'};
+  const storage=memory(...old,target), starts=[];
+  const writer=async (url,req)=>{
+    assert.equal(url.hostname,'db.invalid');
+    const e=JSON.parse(req.body).p_event;
+    if(e.kind==='result')return new Response('',{status:503});
+    starts.push(e);
+    return Response.json(true);
+  };
+  for (const now of [0,60000,120000]) await flushRankingEvents(storage,env,writer,now);
+  assert.deepEqual(starts,[target]);
+  assert.equal(storage.rows.has(key(target)),false);
+  assert.ok(old.every(e=>storage.rows.has(key(e))));
+});
