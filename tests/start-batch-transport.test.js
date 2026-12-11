@@ -332,3 +332,44 @@ for (const status of [429, 503]) {
     assert.equal(qs.rows.size, 0)
   })
 }
+
+for (const [label, config] of [['legacy', env], ['batch', batch]]) {
+  for (const format of ['seconds', 'date']) {
+    test(`${label}: delayed overload response honors Retry-After ${format}`, async () => {
+      const requestAt = start.startedAt;
+      const delay = 3_250;
+      const retryAt = requestAt + (format === 'seconds' ? delay + 120_000 : 123_000);
+      const storage = memory(start);
+      let clock = requestAt;
+      let requests = 0;
+      const before = Date.now;
+      const random = Math.random;
+      Date.now = () => clock;
+      Math.random = () => 0;
+      try {
+        const send = async url => {
+          assert.equal(url.hostname, 'db.invalid');
+          requests++;
+          if (requests > 1) {
+            return Response.json(label === 'batch' ? { items: { '1': 'accepted' } } : true);
+          }
+          clock += delay;
+          const value = format === 'seconds' ? '120' : new Date(retryAt).toUTCString();
+          return new Response('', { status: 503, headers: { 'Retry-After': value } });
+        };
+        assert.equal((await flushRankingEvents(storage, config, send)).startRetryAt, retryAt);
+        clock = retryAt - 1;
+        assert.equal((await flushRankingEvents(storage, config, send)).startRetryAt, retryAt);
+        assert.equal(requests, 1, 'no request before the server floor');
+        assert.equal(storage.rows.get(key(start)), start);
+        clock = retryAt;
+        await flushRankingEvents(storage, config, send);
+        assert.equal(requests, 2);
+        assert.equal(storage.rows.has(key(start)), false);
+      } finally {
+        Date.now = before;
+        Math.random = random;
+      }
+    });
+  }
+}
