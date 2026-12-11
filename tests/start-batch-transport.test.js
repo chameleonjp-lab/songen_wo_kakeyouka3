@@ -304,3 +304,31 @@ test('room alarms preserve the same seat event and spread retries after the serv
     }
   } finally {Date.now=realNow;Math.random=realRandom;globalThis.fetch=realFetch;}
 });
+
+
+for (const status of [429, 503]) {
+  test(`legacy start persists HTTP ${status} wait without holding confirmed ranking results`, async () => {
+    const now = Date.parse('2026-12-07T14:59:59Z')
+    const qs = memory(start)
+    const calls = []
+    const prior = { ...named, matchId: '00000000-0000-4000-8000-000000000022' }
+    const sender = async (_url, req) => {
+      const e = JSON.parse(req.body).p_event
+      calls.push(e)
+      if (calls.length === 1) return new Response(null, {
+        status, headers: { 'Retry-After': status === 429 ? '600' : new Date(now + 600_000).toUTCString() },
+      })
+      return Response.json(true)
+    }
+    assert.equal((await flushRankingEvents(qs, env, sender, now)).startRetryAt, now + 600_000)
+    const [priorKey, event] = queueRankingEvent(prior)
+    await qs.put(priorKey, event)
+    await qs.put(key(named), named)
+    await flushRankingEvents(qs, env, sender, now + 60_000)
+    assert.deepEqual(calls, [start, prior], 'independent score can advance, but the held start and its own score cannot')
+    assert.ok(qs.rows.has(key(start)))
+    await flushRankingEvents(qs, env, sender, now + 600_001)
+    assert.deepEqual(calls, [start, prior, start, named])
+    assert.equal(qs.rows.size, 0)
+  })
+}
