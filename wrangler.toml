@@ -6,7 +6,7 @@ workers_dev = true
 [vars]
 ACCEPT_NEW_ROOMS = "false"
 RANKINGS_PUBLIC = "false"
-ALLOWED_ORIGINS = "https://chameleonjp-lab.github.io"
+ALLOWED_ORIGINS = "https://chameleonjp-lab.github.io,https://chameleonjp.com"
 RANKING_SUPABASE_URL = "https://mlpnjgezrnhdxsxolyzj.supabase.co"
 
 [[durable_objects.bindings]]

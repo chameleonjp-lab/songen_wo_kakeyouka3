@@ -68,7 +68,10 @@ async function readJSON(request) {
 
 function checkOrigin(request, env) {
   const origin = request.headers.get('Origin');
-  return (env.ALLOWED_ORIGINS ?? '').split(',').map(entry => entry.trim()).includes(origin) ? origin : null;
+  const sites = (env.ALLOWED_ORIGINS ?? '').split(',').map(site => site.trim()).filter(Boolean);
+  // Support the previous single-site production binding during the migration.
+  if (sites.length === 1 && sites[0] === 'https://chameleonjp-lab.github.io') sites.push('https://chameleonjp.com');
+  return origin && sites.includes(origin) ? origin : null;
 }
 
 function probeRanking(env) {
