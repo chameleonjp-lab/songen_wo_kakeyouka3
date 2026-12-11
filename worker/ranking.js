@@ -4,6 +4,7 @@ const batchWriter = 'submit_songen3_online_starts_batch_v1';
 const batchRetryKey = 'ranking-batch-retry';
 const legacyStartHoldKey = 'ranking-legacy-start-not-before';
 const batchScanKey = 'ranking-batch-scan';
+const legacyScanKey = 'ranking-legacy-scan';
 const batchMaxBackoff = 900_000;
 const batchPeriod = 60_000;
 const heldKey = key => RANKING_HELD_PREFIX + key.slice(RANKING_PREFIX.length);
@@ -140,16 +141,16 @@ async function flushStartBatch(storage, config, starts, sender, now, clock) {
 
 // Scan bounded pages in key order instead of allowing unconfirmed result
 // events at the start of the queue to indefinitely hide a later play start.
-async function listBatchPage(storage) {
+async function listRankingPage(storage, scanKey) {
   const limit = 12;
-  const marker = await storage.get(batchScanKey);
+  const marker = await storage.get(scanKey);
   const startAfter = typeof marker === 'string' && marker.startsWith(RANKING_PREFIX) ? marker : undefined;
   const query = { prefix: RANKING_PREFIX, limit: limit + 1 };
   let rows = await storage.list(startAfter ? { ...query, startAfter } : query);
   if (!rows.size && startAfter) rows = await storage.list(query);
   const page = [...rows].slice(0, limit);
-  if (rows.size > limit) await storage.put(batchScanKey, page.at(-1)[0]);
-  else if (marker !== undefined) await storage.delete(batchScanKey);
+  if (rows.size > limit) await storage.put(scanKey, page.at(-1)[0]);
+  else if (marker !== undefined) await storage.delete(scanKey);
   return new Map(page);
 }
 
@@ -158,7 +159,7 @@ export async function flushRankingEvents(storage, env, sender = fetch, now, cloc
   const config = connection(env);
   if (!config) return { configured: false };
   const batched = batchStartsEnabled(env);
-  const items = batched ? await listBatchPage(storage) : await storage.list({ prefix: RANKING_PREFIX, limit: 12 });
+  const items = await listRankingPage(storage, batched ? batchScanKey : legacyScanKey);
   if (batched) {
     const starts = [...items].filter(([, event]) => event.kind === 'start');
     const startRetryAt = starts.length ? await flushStartBatch(storage, config, starts, sender, now, clock) : undefined;
@@ -188,7 +189,7 @@ export async function flushRankingEvents(storage, env, sender = fetch, now, cloc
     if (event.kind === 'start' && startRetryAt !== undefined) continue;
     if (event.kind === 'result') {
       const [startKey] = queueRankingEvent({ ...event, kind: 'start' });
-      if (items.has(startKey)) continue;
+      if (items.has(startKey) || await storage.get(startKey)) continue;
       if ((await storage.list({ prefix: heldKey(startKey), limit: 1 })).has(heldKey(startKey))) {
         await storage.put(heldKey(key), event);
         await storage.delete(key);
