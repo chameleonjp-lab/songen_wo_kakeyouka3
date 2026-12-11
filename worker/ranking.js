@@ -2,6 +2,7 @@ export const RANKING_PREFIX = 'ranking:';
 export const RANKING_HELD_PREFIX = 'ranking-held:';
 const batchWriter = 'submit_songen3_online_starts_batch_v1';
 const batchRetryKey = 'ranking-batch-retry';
+const legacyStartHoldKey = 'ranking-legacy-start-not-before';
 const batchScanKey = 'ranking-batch-scan';
 const batchMaxBackoff = 900_000;
 const batchPeriod = 60_000;
@@ -86,23 +87,30 @@ export async function rankingReady(env, sender = fetch) {
 export const batchStartsEnabled = env => env.RANKING_START_BATCH === 'true' &&
   Boolean(connection(env)?.writerHeaders);
 
+function responseRetryAfter(response, now) {
+  const header = [429, 503].includes(response.status) ? response.headers?.get('retry-after')?.trim() ?? '' : '';
+  const requested = /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - now : 0;
+  return Number.isFinite(requested) ? Math.min(3_600_000, Math.max(0, requested)) : 0;
+}
+
 async function flushStartBatch(storage, config, starts, sender, now) {
   const existing = await storage.get(batchRetryKey);
-  if ((existing?.at ?? 0) > now) return;
+  if ((existing?.at ?? 0) > now) return existing.at;
   const retry = async ({ advanced = false, retryAfter = 0 } = {}) => {
     const attempts = advanced ? 0 : (existing?.attempts ?? 0) + 1;
     const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
-    await storage.put(batchRetryKey, { attempts, at: now + Math.max(retryAfter, delay * (1 + 0.25 * Math.random())) });
+    const sample = Math.random();
+    const local = Math.ceil(delay * (1 + 0.25 * sample));
+    // Spread room alarms after the server floor; never retry below it or above the cap.
+    const spread = Math.min(5000, Math.max(0, 3_600_000 - retryAfter));
+    const at = now + (local > retryAfter ? local : retryAfter + Math.floor(sample * spread));
+    await storage.put(batchRetryKey, { attempts, at });
+    return at;
   };
   let advanced = false;
   try {
     const response = await rpc(config, batchWriter, { p_events: starts.map(([, event]) => event) }, sender);
-    if (!response.ok) {
-      const header = [429, 503].includes(response.status) ? response.headers?.get('retry-after')?.trim() ?? '' : '';
-      const requested = /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - now : 0;
-      const retryAfter = Number.isFinite(requested) ? Math.min(3_600_000, Math.max(0, requested)) : 0;
-      return retry({ retryAfter });
-    }
+    if (!response.ok) return retry({ retryAfter: responseRetryAfter(response, now) });
     const { items } = await response.json();
     const valid = new Set(['accepted', 'retry', 'rejected']);
     if (!items || Object.keys(items).length !== starts.length ||
@@ -120,10 +128,10 @@ async function flushStartBatch(storage, config, starts, sender, now) {
         case 'retry': transient = true; break;
       }
     }
-    if (transient) await retry({ advanced });
-    else if (existing) await storage.delete(batchRetryKey);
+    if (transient) return retry({ advanced });
+    if (existing) await storage.delete(batchRetryKey);
   } catch {
-    await retry({ advanced });
+    return retry({ advanced });
   }
 }
 
@@ -149,7 +157,7 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
   const items = batched ? await listBatchPage(storage) : await storage.list({ prefix: RANKING_PREFIX, limit: 12 });
   if (batched) {
     const starts = [...items].filter(([, event]) => event.kind === 'start');
-    if (starts.length) await flushStartBatch(storage, config, starts, sender, now);
+    const startRetryAt = starts.length ? await flushStartBatch(storage, config, starts, sender, now) : undefined;
     // Re-read once so scores are sent only for a proven start.
     for (const [key, event] of items) {
       if (event.kind === 'start') continue;
@@ -165,9 +173,15 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
         } catch { break; }
       }
     }
-    return { configured: true };
+    return { configured: true, startRetryAt };
   }
+  const hold = await storage.get(legacyStartHoldKey);
+  let startRetryAt = Number.isSafeInteger(hold) && hold > now ? hold : undefined;
+  if (hold !== undefined && startRetryAt === undefined) await storage.delete(legacyStartHoldKey);
   for (const [key, event] of items) {
+    // An explicit overload wait applies to starts; results whose start was
+    // already accepted remain independent, even if another room round is held.
+    if (event.kind === 'start' && startRetryAt !== undefined) continue;
     if (event.kind === 'result') {
       const [startKey] = queueRankingEvent({ ...event, kind: 'start' });
       if (items.has(startKey)) continue;
@@ -180,6 +194,12 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
     try {
       const response = await rpc(config, config.writer, { p_event: event }, sender);
       if (!response.ok) {
+        const retryAfter = event.kind === 'start' ? responseRetryAfter(response, now) : 0;
+        if (retryAfter > 0) {
+          startRetryAt = Math.ceil(now + retryAfter);
+          await storage.put(legacyStartHoldKey, startRetryAt);
+          continue;
+        }
         if (response.status >= 500 || response.status === 429) break;
         continue;
       }
@@ -196,5 +216,5 @@ export async function flushRankingEvents(storage, env, sender = fetch, now = Dat
       break;
     }
   }
-  return { configured: true };
+  return startRetryAt === undefined ? { configured: true } : { configured: true, startRetryAt };
 }

@@ -189,10 +189,12 @@ test('429 honors numeric Retry-After without writing or discarding an unaccepted
     return Response.json({items:{1:'accepted'}});
   };
   await flushRankingEvents(qs,batch,sender,0);
-  await flushRankingEvents(qs,batch,sender,119999);
+  const due=qs.rows.get('ranking-batch-retry').at;
+  assert.ok(due>=120000&&due<125000);
+  await flushRankingEvents(qs,batch,sender,due-1);
   assert.equal(calls.length,1);
   assert.equal(qs.rows.get(key(start)),start);
-  await flushRankingEvents(qs,batch,sender,120000);
+  await flushRankingEvents(qs,batch,sender,due);
   assert.deepEqual(calls,[{p_events:[start]},{p_events:[start]}]);
   assert.equal(qs.rows.has(key(start)),false);
 });
@@ -212,9 +214,11 @@ test('accepted seat can register its result while the other start awaits its HTT
   assert.deepEqual(calls,[{p_events:[start,other]},{p_event:named}]);
   assert.equal(qs.rows.get(key(other)),other);
   await flushRankingEvents(qs,batch,sender,now+76000);
-  await flushRankingEvents(qs,batch,sender,now+199999);
+  const due=qs.rows.get('ranking-batch-retry').at;
+  assert.ok(due>=now+200000&&due<now+205000);
+  await flushRankingEvents(qs,batch,sender,due-1);
   assert.equal(calls.length,3);
-  await flushRankingEvents(qs,batch,sender,now+200000);
+  await flushRankingEvents(qs,batch,sender,due);
   assert.deepEqual(calls[3],{p_events:[other]});
   assert.equal(qs.rows.size,0);
 });
@@ -261,3 +265,70 @@ test('a result on the following page waits for its own start receipt', async () 
   await flushRankingEvents(db,batch,sender,180000);
   assert.equal(scored,1);
 });
+
+test('room alarms preserve the same seat event and spread retries after the server floor',async()=>{
+  const realNow=Date.now,realRandom=Math.random,realFetch=globalThis.fetch;
+  try {
+    for(const [serverFloor,expected] of [[120,[120000,122500,124999]],[3600,[3600000,3600000,3600000]]]){
+      const sentAt=[];
+      for(const sample of [0,0.5,0.9999]){
+        let now=0, alarm=null; const requests=[];
+        Date.now=()=>now; Math.random=()=>sample;
+        const event={kind:'start',matchId:'00000000-0000-4000-8000-000000000042',seat:0,startedAt:42};
+        const record=queueRankingEvent(event); const rows=new Map([record]);
+        const storage={
+         get:async k=>rows.get(k),put:async(k,v)=>rows.set(k,v),delete:async k=>rows.delete(k),
+         list:async({prefix,limit,startAfter})=>new Map([...rows].sort().filter(([k])=>k.startsWith(prefix)&&(!startAfter||k>startAfter)).slice(0,limit)),
+         getAlarm:async()=>alarm,setAlarm:async value=>{alarm=value;},deleteAlarm:async()=>{alarm=null;},
+        };
+        const room={ctx:{storage,getWebSockets:()=>[]},listingRetryAt:null,retryAt:0,
+          env:{RANKINGS_PUBLIC:'true',RANKING_START_BATCH:'true',RANKING_SUPABASE_URL:'https://fixture.invalid',
+            RANKING_PUBLISHABLE_KEY:'sb_publishable_fixture',RANKING_INGEST_KEY:'d'.repeat(64)},
+          session:{phase:'finished',data:{members:[],history:{}},nextLobbyPresenceCheck:()=>Infinity,prune(){}},
+          run:async fn=>fn(),schedule:MatchRoom.prototype.schedule,refreshRanking:MatchRoom.prototype.refreshRanking};
+        globalThis.fetch=async (url,init)=>{
+         assert.equal(url.hostname,'fixture.invalid');
+         requests.push([now,JSON.parse(init.body)]);
+         return requests.length===1
+          ? new Response(null,{status:429,headers:{'retry-after':String(serverFloor)}})
+          : Response.json({items:{1:'accepted'}});
+        };
+        await MatchRoom.prototype.alarm.call(room);
+        for(let i=0;alarm!==null&&i<70;i++){now=alarm;await MatchRoom.prototype.alarm.call(room);}
+        assert.deepEqual(requests.map(([,body])=>body),[{p_events:[event]},{p_events:[event]}]);
+        assert.equal(alarm,null,'no idle retry after acknowledgement');
+        assert.equal(rows.has(record[0]),false);
+        sentAt.push(requests[1][0]);
+      }
+      assert.deepEqual(sentAt,expected);
+    }
+  } finally {Date.now=realNow;Math.random=realRandom;globalThis.fetch=realFetch;}
+});
+
+
+for (const status of [429, 503]) {
+  test(`legacy start persists HTTP ${status} wait without holding confirmed ranking results`, async () => {
+    const now = Date.parse('2026-12-07T14:59:59Z')
+    const qs = memory(start)
+    const calls = []
+    const prior = { ...named, matchId: '00000000-0000-4000-8000-000000000022' }
+    const sender = async (_url, req) => {
+      const e = JSON.parse(req.body).p_event
+      calls.push(e)
+      if (calls.length === 1) return new Response(null, {
+        status, headers: { 'Retry-After': status === 429 ? '600' : new Date(now + 600_000).toUTCString() },
+      })
+      return Response.json(true)
+    }
+    assert.equal((await flushRankingEvents(qs, env, sender, now)).startRetryAt, now + 600_000)
+    const [priorKey, event] = queueRankingEvent(prior)
+    await qs.put(priorKey, event)
+    await qs.put(key(named), named)
+    await flushRankingEvents(qs, env, sender, now + 60_000)
+    assert.deepEqual(calls, [start, prior], 'independent score can advance, but the held start and its own score cannot')
+    assert.ok(qs.rows.has(key(start)))
+    await flushRankingEvents(qs, env, sender, now + 600_001)
+    assert.deepEqual(calls, [start, prior, start, named])
+    assert.equal(qs.rows.size, 0)
+  })
+}

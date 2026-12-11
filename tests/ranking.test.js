@@ -22,6 +22,12 @@ function createStorage() {
     async list({ prefix, limit }) {
       return new Map([...records].filter(([key]) => key.startsWith(prefix)).slice(0, limit));
     },
+    async get(key) {
+      return records.get(key);
+    },
+    async put(key, value) {
+      records.set(key, value);
+    },
     async delete(key) {
       return records.delete(key);
     },
