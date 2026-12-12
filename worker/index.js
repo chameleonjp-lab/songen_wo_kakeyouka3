@@ -26,6 +26,17 @@ const CHECKPOINT_EVERY = 60;
 const MAX_PACKETS_PER_SECOND = 120;
 const MAX_INPUTS_PER_SECOND = 90;
 const RETRY_MS = 60_000;
+const rankingRetryKey = 'room-ranking-retry-at:v1';
+
+async function persistRankingRetryAt(room, at) {
+  if (room.retryAt === at) return;
+  if (batchStartsEnabled(room.env)) {
+    if (at === null) await room.ctx.storage.delete(rankingRetryKey);
+    else await room.ctx.storage.put(rankingRetryKey, at);
+  }
+  room.retryAt = at;
+}
+
 let rankProbe;
 const statusByError = { invalid: 400, version: 426, expired: 404, conflict: 409, full: 409,
   credentials: 403, rate_limit: 429, unavailable: 503 };
@@ -262,7 +273,8 @@ export class MatchRoom {
       const stored = await ctx.storage.get(persistedKey);
       this.session = new RoomSession(stored, { rankingsPublic: rankingsPublic(env) });
       if (rankingConfigured(env) && (await ctx.storage.list({ prefix: RANKING_PREFIX, limit: 1 })).size) {
-        this.retryAt = Date.now();
+        const savedRetryAt = batchStartsEnabled(env) ? await ctx.storage.get(rankingRetryKey) : undefined;
+        this.retryAt = Number.isSafeInteger(savedRetryAt) && savedRetryAt >= 0 ? savedRetryAt : Date.now();
       }
       // Reconcile an interrupted write or a waiting room saved before discovery existed.
       if (stored && (stored.listing?.pending || (stored.listing?.expiresAt ?? 0) !== openUntil(stored, Date.now()))) {
@@ -273,6 +285,8 @@ export class MatchRoom {
         this.session.recover(Date.now());
         await this.commit();
         this.broadcastResult();
+      } else if (this.retryAt !== null && batchStartsEnabled(env)) {
+        await this.schedule();
       }
     });
   }
@@ -609,16 +623,20 @@ export class MatchRoom {
       const [key, body] = queueRankingEvent(event);
       writes[key] = body;
     }
+    const configured = events.length && rankingConfigured(this.env);
+    const batched = configured && batchStartsEnabled(this.env);
+    const delay = batched && events.some(event => event.kind === 'start') ? RETRY_MS : 0;
+    const nextRetryAt = configured ? this.retryAt ?? Date.now() + delay : this.retryAt;
+    // Persist the send deadline atomically with the entries. Rebuilding the
+    // room must not convert a queued start into an immediate network request.
+    if (batched && this.retryAt === null) writes[rankingRetryKey] = nextRetryAt;
     try {
       await this.ctx.storage.put(writes);
     } catch {
       this.ctx.abort('Could not persist room state');
     }
     this.session.drainEvents();
-    if (events.length && rankingConfigured(this.env)) {
-      const delay = batchStartsEnabled(this.env) && events.some(event => event.kind === 'start') ? RETRY_MS : 0;
-      this.retryAt ??= Date.now() + delay;
-    }
+    this.retryAt = nextRetryAt;
     const listing = this.session.data.listing;
     if (!listing?.pending) this.listingRetryAt = null;
     else if (listing !== previousListing || this.listingRetryAt === null || Date.now() >= this.listingRetryAt) {
@@ -685,7 +703,7 @@ export class MatchRoom {
       const pending = rankingConfigured(this.env) &&
         (await this.ctx.storage.list({ prefix: RANKING_PREFIX, limit: 1 })).size > 0;
       const due = pending && (this.retryAt === null || this.retryAt <= now);
-      this.retryAt = pending ? (due ? now + RETRY_MS : this.retryAt) : null;
+      await persistRankingRetryAt(this, pending ? (due ? now + RETRY_MS : this.retryAt) : null);
       if (phase !== this.session.phase || layout !== this.session.data.layout) {
         await this.transition(phase, now);
       } else if (historyCount !== Object.keys(this.session.data.history).length || this.listingRetryAt !== null) {
@@ -701,7 +719,7 @@ export class MatchRoom {
         // Keep the existing result poll cadence; also wake at a nearer start retry.
         // A server backoff for starts must not postpone independent result delivery.
         if (this.retryAt !== null && Number.isSafeInteger(startRetryAt) && startRetryAt > Date.now()) {
-          this.retryAt = Math.min(this.retryAt, startRetryAt);
+          await persistRankingRetryAt(this, Math.min(this.retryAt, startRetryAt));
         }
         await this.refreshRanking();
       });
@@ -712,7 +730,7 @@ export class MatchRoom {
     const unsent = await this.ctx.storage.list({ prefix: RANKING_PREFIX });
     const held = await this.ctx.storage.list({ prefix: RANKING_HELD_PREFIX });
     const matchIds = new Set([...unsent.values(), ...held.values()].map(event => event.matchId));
-    if (!unsent.size) this.retryAt = null;
+    if (!unsent.size) await persistRankingRetryAt(this, null);
     const changed = Object.values(this.session.data.history)
       .filter(({ result }) => result.rankingStatus === 'pending' && !matchIds.has(result.matchId));
     for (const { result } of changed) result.rankingStatus = 'sent';

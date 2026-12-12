@@ -145,7 +145,7 @@ test('actual MatchRoom does not mark a held result sent when its start and finis
 
   await fake.commit()
   assert.equal(result.rankingStatus, 'pending')
-  assert.deepEqual(writes[0], ['room', key(start), key(other), key(named)])
+  assert.deepEqual(writes[0], ['room', key(start), key(other), key(named), 'room-ranking-retry-at:v1'])
   await flushRankingEvents(db, batch, async (url, req) => {
     assert.equal(url.pathname.split('/').pop(), 'submit_songen3_online_starts_batch_v1')
     assert.deepEqual(JSON.parse(req.body), { p_events: [start, other] })
@@ -440,4 +440,73 @@ test('a failing older result on the same legacy page does not block a fresh star
   assert.deepEqual(starts,[target]);
   assert.equal(storage.rows.has(key(target)),false);
   assert.ok(old.every(e=>storage.rows.has(key(e))));
+});
+
+for(const serverWait of [false,true])test('recreating a room keeps the batch deadline through unrelated alarms (Retry-After: '+serverWait+')',async()=>{
+ const realNow=Date.now, realFetch=globalThis.fetch, realRandom=Math.random;
+ let now=0, alarm=null, pendingInit, writes=[];
+ const db=memory(), put=db.put;
+ db.put=async (key,value)=>{
+   if(typeof key==='string')return put(key,value);
+   writes.push(Object.keys(key));
+   for(const [name,entry] of Object.entries(key))await put(name,structuredClone(entry));
+ };
+ db.getAlarm=async()=>alarm;
+ db.setAlarm=async value=>{alarm=value;};
+ db.deleteAlarm=async()=>{alarm=null;};
+ const ctx={storage:db,getWebSockets:()=>[],abort:assert.fail,
+   blockConcurrencyWhile(task){pendingInit=task();}};
+ const reopened=async()=>{
+   const room=new MatchRoom(ctx,batch);
+   await pendingInit;
+   return room;
+ };
+ const rows=[{...start,startedAt:0},{...other,startedAt:0}];
+ const seen=[];
+ try{
+   Date.now=()=>now;
+   Math.random=()=>0;
+   globalThis.fetch=async(url,init)=>{
+     assert.equal(url.hostname,'db.invalid');
+     assert.match(url.pathname,/submit_songen3_online_starts_batch_v1$/);
+     seen.push([now,JSON.parse(init.body)]);
+     if(serverWait && seen.length===1)return new Response(null,{status:429,headers:{'Retry-After':'120'}});
+     return Response.json({items:{1:'accepted',2:'accepted'}});
+   };
+   let room=await reopened();
+   room.session.events.push(...rows);
+   await room.commit();
+   assert.equal(alarm,60000);
+   now=10000;
+   room=await reopened();
+   // A separate room deadline can call alarm before the ranking deadline.
+   await room.alarm();
+   assert.deepEqual(seen,[]);
+   assert.equal(alarm,60000);
+   now=59999;
+   room=await reopened();
+   await room.alarm();
+   assert.deepEqual(seen,[]);
+   assert.equal(alarm,60000);
+   now=60000;
+   await room.alarm();
+   assert.deepEqual(seen,[[60000,{p_events:rows}]]);
+   if(serverWait){
+     assert.equal((await db.list({prefix:'ranking:'})).size,2);
+     for(const instant of [70000,120000,179999,180000]){
+       now=instant;
+       room=await reopened();
+       await room.alarm();
+     }
+     assert.deepEqual(seen,[[60000,{p_events:rows}],[180000,{p_events:rows}]]);
+   }
+   assert.equal((await db.list({prefix:'ranking:'})).size,0);
+   assert.equal(db.rows.has('room-ranking-retry-at:v1'),false);
+   assert.equal(alarm,null);
+   assert.ok(writes[0].includes('room-ranking-retry-at:v1'),'store initial deadline in the same durable write');
+ }finally{
+   Date.now=realNow;
+   Math.random=realRandom;
+   globalThis.fetch=realFetch;
+ }
 });
