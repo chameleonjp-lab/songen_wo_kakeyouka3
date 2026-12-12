@@ -9,8 +9,11 @@ import { createRoomList } from "./room-list.js";
 import { dignityResult, showAnnouncement, showScore } from "./result-view.js";
 import { clearResultImage, shareResultImage } from "./result-image.js";
 
-const publicUrl = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
-const rankingUrl = (globalThis.location?.origin === "https://chameleonjp.com" ? "https://chameleonjp.com/chameleonjp_lab/ranking.html?game=songen_wo_kakeyouka3_online" : "https://chameleonjp-lab.github.io/chameleonjp_lab/ranking.html?game=songen_wo_kakeyouka3_online");
+import { gameLinks } from "./public-links.js";
+
+const { publicUrl, rankingUrl, practice, series } = gameLinks();
+$("#home-cpu").href = practice;
+$("#home-cpu-series").href = series;
 const rankingsPublic = import.meta.env.VITE_RANKINGS_PUBLIC === "true";
 const joinCodeKey = "songen3_last_join_code";
 const photoDelayMs = 2500;

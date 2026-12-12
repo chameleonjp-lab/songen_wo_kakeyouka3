@@ -1,3 +1,4 @@
+import { gameLinks } from "./public-links.js";
 import { $, displayName, fighterAppearance } from "./view.js";
 import { language, t } from "./i18n.js";
 import { opponentLabel, prepareResultImage } from "./result-image.js";
@@ -81,7 +82,7 @@ export function shareSnapshot(result, seat) {
     appearance: fighterAppearance(finalPlayers[s], finalPlayers[1 - s]),
   }));
   const rows = Number.isFinite(result.scoreBySeat[seat]) && result.statsBySeat?.[seat] ? breakdownRows(result, seat) : [];
-  const url = "https://chameleonjp-lab.github.io/songen_wo_kakeyouka3/";
+  const url = gameLinks().publicUrl;
   const outcome = outcomeText(result, seat), reason = reasonText(result, seat), title = t("title");
   const caption = dignityText(result, seat);
   const textWithUrl = t("scoreText", {p0:title,p1:outcome,p2:players[0].score,p3:url,p4:caption?caption+"\n":""});
