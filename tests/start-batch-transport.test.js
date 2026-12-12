@@ -442,8 +442,8 @@ test('a failing older result on the same legacy page does not block a fresh star
   assert.ok(old.every(e=>storage.rows.has(key(e))));
 });
 
-test('recreating a room keeps the batch deadline through unrelated alarms',async()=>{
- const realNow=Date.now, realFetch=globalThis.fetch;
+for(const serverWait of [false,true])test('recreating a room keeps the batch deadline through unrelated alarms (Retry-After: '+serverWait+')',async()=>{
+ const realNow=Date.now, realFetch=globalThis.fetch, realRandom=Math.random;
  let now=0, alarm=null, pendingInit, writes=[];
  const db=memory(), put=db.put;
  db.put=async (key,value)=>{
@@ -465,10 +465,12 @@ test('recreating a room keeps the batch deadline through unrelated alarms',async
  const seen=[];
  try{
    Date.now=()=>now;
+   Math.random=()=>0;
    globalThis.fetch=async(url,init)=>{
      assert.equal(url.hostname,'db.invalid');
      assert.match(url.pathname,/submit_songen3_online_starts_batch_v1$/);
      seen.push([now,JSON.parse(init.body)]);
+     if(serverWait && seen.length===1)return new Response(null,{status:429,headers:{'Retry-After':'120'}});
      return Response.json({items:{1:'accepted',2:'accepted'}});
    };
    let room=await reopened();
@@ -489,12 +491,22 @@ test('recreating a room keeps the batch deadline through unrelated alarms',async
    now=60000;
    await room.alarm();
    assert.deepEqual(seen,[[60000,{p_events:rows}]]);
+   if(serverWait){
+     assert.equal((await db.list({prefix:'ranking:'})).size,2);
+     for(const instant of [70000,120000,179999,180000]){
+       now=instant;
+       room=await reopened();
+       await room.alarm();
+     }
+     assert.deepEqual(seen,[[60000,{p_events:rows}],[180000,{p_events:rows}]]);
+   }
    assert.equal((await db.list({prefix:'ranking:'})).size,0);
    assert.equal(db.rows.has('room-ranking-retry-at:v1'),false);
    assert.equal(alarm,null);
    assert.ok(writes[0].includes('room-ranking-retry-at:v1'),'store initial deadline in the same durable write');
  }finally{
    Date.now=realNow;
+   Math.random=realRandom;
    globalThis.fetch=realFetch;
  }
 });
