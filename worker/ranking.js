@@ -94,9 +94,7 @@ function responseRetryAfter(response, now) {
   return Number.isFinite(requested) ? Math.min(3_600_000, Math.max(0, requested)) : 0;
 }
 
-async function flushStartBatch(storage, config, starts, sender, now, clock) {
-  const existing = await storage.get(batchRetryKey);
-  if ((existing?.at ?? 0) > now) return existing.at;
+async function flushStartBatch(storage, config, starts, sender, now, clock, existing) {
   const retry = async ({ advanced = false, retryAfter = 0, receivedAt = now } = {}) => {
     const attempts = advanced ? 0 : (existing?.attempts ?? 0) + 1;
     const delay = Math.min(batchMaxBackoff, batchPeriod * 2 ** Math.max(0, Math.min(attempts - 1, 4)));
@@ -160,9 +158,19 @@ export async function flushRankingEvents(storage, env, sender = fetch, now, cloc
   if (!config) return { configured: false };
   const batched = batchStartsEnabled(env);
   const items = await listRankingPage(storage, batched ? batchScanKey : legacyScanKey);
+  // The same durable starts survive a transport switch. Neither mode may
+  // bypass the other mode's backoff; confirmed results are independent.
+  const [retry, hold] = await Promise.all([storage.get(batchRetryKey), storage.get(legacyStartHoldKey)]);
+  const active = at => Number.isSafeInteger(at) && at > now;
+  const deadlines = [retry?.at, hold].filter(active);
+  let startRetryAt = deadlines.length ? Math.max(...deadlines) : undefined;
+  if (hold !== undefined && !active(hold)) await storage.delete(legacyStartHoldKey);
+  if (retry !== undefined && !batched && !active(retry?.at)) await storage.delete(batchRetryKey);
   if (batched) {
     const starts = [...items].filter(([, event]) => event.kind === 'start');
-    const startRetryAt = starts.length ? await flushStartBatch(storage, config, starts, sender, now, clock) : undefined;
+    if (starts.length && startRetryAt === undefined) {
+      startRetryAt = await flushStartBatch(storage, config, starts, sender, now, clock, retry);
+    }
     // Re-read once so scores are sent only for a proven start.
     for (const [key, event] of items) {
       if (event.kind === 'start') continue;
@@ -180,9 +188,6 @@ export async function flushRankingEvents(storage, env, sender = fetch, now, cloc
     }
     return { configured: true, startRetryAt };
   }
-  const hold = await storage.get(legacyStartHoldKey);
-  let startRetryAt = Number.isSafeInteger(hold) && hold > now ? hold : undefined;
-  if (hold !== undefined && startRetryAt === undefined) await storage.delete(legacyStartHoldKey);
   // Stay within the same page budget, but an unrelated older result failing
   // its write must not prevent this page's starts from being attempted.
   const entries = [...items];

@@ -510,3 +510,89 @@ for(const serverWait of [false,true])test('recreating a room keeps the batch dea
    globalThis.fetch=realFetch;
  }
 });
+
+for (const [label, from, to] of [['rollback', batch, env], ['enable', env, batch]]) {
+  test(label + ': restored room keeps the start deadline across transports without blocking other scores', async () => {
+    const original = { now: Date.now, random: Math.random, fetch: globalThis.fetch }
+    const t = start.startedAt, due = t + 600_000
+    const prior = { ...named, matchId: '00000000-0000-4000-8000-000000000022' }
+    const parked = key(other).replace('ranking:', 'ranking-held:')
+    const db = memory(start, named)
+    await db.put(parked, other)
+    let now = t, alarm = null, init
+    db.getAlarm = async () => alarm
+    db.setAlarm = async value => { alarm = value }
+    db.deleteAlarm = async () => { alarm = null }
+    const reopen = async config => {
+      const room = new MatchRoom({
+        storage: db, getWebSockets: () => [], abort: assert.fail,
+        blockConcurrencyWhile(task) { init = task() },
+      }, config)
+      await init
+      return room
+    }
+    const envelope = config => config === batch ? { p_events: [start] } : { p_event: start }
+    const seen = []
+    try {
+      Date.now = () => now
+      Math.random = () => 0
+      globalThis.fetch = async (url, request) => {
+        const body = JSON.parse(request.body)
+        seen.push([now, body])
+        assert.equal(url.hostname, 'db.invalid')
+        if (seen.length === 1) return new Response(null, {
+          status: 429, headers: { 'Retry-After': '600' },
+        })
+        return Response.json(body.p_events ? { items: { 1: 'accepted' } } : true)
+      }
+      await (await reopen(from)).alarm()
+      assert.deepEqual(seen, [[t, envelope(from)]])
+      assert.equal(alarm, t + 60_000)
+      await db.put(key(prior), prior)
+      now = alarm
+      const restored = await reopen(to)
+      await restored.alarm()
+      assert.deepEqual(seen, [[t, envelope(from)], [now, { p_event: prior }]])
+      assert.equal(db.rows.has(key(prior)), false)
+      now = due - 1
+      await (await reopen(to)).alarm()
+      assert.equal(seen.length, 2)
+      assert.deepEqual(await db.get(key(start)), start)
+      assert.deepEqual(await db.get(key(named)), named)
+      assert.equal(alarm, due)
+      now = alarm
+      await (await reopen(to)).alarm()
+      assert.deepEqual(seen.slice(2), [[due, envelope(to)], [due, { p_event: named }]])
+      assert.equal((await db.list({ prefix: 'ranking:' })).size, 0)
+      assert.deepEqual(await db.get(parked), other)
+      assert.equal(await db.get('ranking-batch-retry'), undefined)
+      assert.equal(await db.get('ranking-legacy-start-not-before'), undefined)
+      assert.equal(alarm, null)
+    } finally {
+      Date.now = original.now
+      Math.random = original.random
+      globalThis.fetch = original.fetch
+    }
+  })
+}
+
+test('the latest valid start deadline wins even with both keys on disk', async () => {
+  for (const config of [env, batch]) {
+    for (const [at, until] of [[100, 200], [200, 100], [200, '999'], ['999', 200]]) {
+      const db = memory(start)
+      await db.put('ranking-batch-retry', { at, attempts: 1 })
+      await db.put('ranking-legacy-start-not-before', until)
+      const calls = []
+      const send = async (_url, req) => {
+        const body = JSON.parse(req.body)
+        calls.push(body)
+        return Response.json(body.p_events ? { items: { 1: 'accepted' } } : true)
+      }
+      assert.equal((await flushRankingEvents(db, config, send, 199)).startRetryAt, 200)
+      assert.deepEqual(calls, [])
+      await flushRankingEvents(db, config, send, 200)
+      assert.deepEqual(calls, [config === batch ? { p_events: [start] } : { p_event: start }])
+      assert.equal(db.rows.size, 0)
+    }
+  }
+})
