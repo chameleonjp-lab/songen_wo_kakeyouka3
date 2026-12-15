@@ -718,8 +718,8 @@ export class MatchRoom {
       await this.run(async () => {
         // Keep the existing result poll cadence; also wake at a nearer start retry.
         // A server backoff for starts must not postpone independent result delivery.
-        if (this.retryAt !== null && Number.isSafeInteger(startRetryAt) && startRetryAt > Date.now()) {
-          await persistRankingRetryAt(this, Math.min(this.retryAt, startRetryAt));
+        if (this.retryAt !== null && Number.isSafeInteger(startRetryAt)) {
+          await persistRankingRetryAt(this, Math.min(this.retryAt, Math.max(Date.now() + 1, startRetryAt)));
         }
         await this.refreshRanking();
       });

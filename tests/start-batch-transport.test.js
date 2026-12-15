@@ -596,3 +596,98 @@ test('the latest valid start deadline wins even with both keys on disk', async (
     }
   }
 })
+
+for (const [label, format, lateRead, slowScore, retryReceipt] of [
+  ['relative deadline without a slow read', 'relative', false, false, false],
+  ['relative deadline crossed in storage', 'relative', true, false, true],
+  ['HTTP-date deadline crossed in storage', 'http-date', true, false, false],
+  ['relative deadline crossed while sending a confirmed score', 'relative', false, true, false],
+]) {
+  test(label + ': a just-expired start wait re-arms the room alarm without sending early', async () => {
+    const realNow = Date.now, realRandom = Math.random, realFetch = globalThis.fetch
+    const t = Date.parse('2026-12-14T23:59:59.000+09:00')
+    const queued = { ...start, startedAt: t }, score = { ...named, matchId: '00000000-0000-4000-8000-000000000022' }
+    const db = memory(queued)
+    let elapsed = 0, nextAlarm = null, init, delayRead = false
+    const get = db.get
+    db.get = async k => {
+      if (delayRead && k === 'ranking-batch-retry') {
+        delayRead = false
+        elapsed += 4_000
+      }
+      return get(k)
+    }
+    db.getAlarm = async () => nextAlarm
+    db.setAlarm = async at => { nextAlarm = at }
+    db.deleteAlarm = async () => { nextAlarm = null }
+    const ctx = { storage: db, getWebSockets: () => [], abort: assert.fail,
+      blockConcurrencyWhile(task) { init = task() } }
+    const reopen = async () => {
+      const room = new MatchRoom(ctx, batch)
+      await init
+      return room
+    }
+    const starts = [], scores = []
+    try {
+      Date.now = () => t + elapsed
+      Math.random = () => 0
+      globalThis.fetch = async (url, request) => {
+        assert.equal(url.hostname, 'db.invalid')
+        assert.equal(request.method, 'POST')
+        const body = JSON.parse(request.body)
+        if (body.p_event) {
+          scores.push([elapsed, body.p_event])
+          if (slowScore) elapsed += 4_000
+          return Response.json(true)
+        }
+        starts.push([elapsed, body.p_events])
+        if (starts.length === 1) {
+          elapsed += 3_500
+          const header = format === 'relative' ? '600' : new Date(t + 603_000).toUTCString()
+          return new Response(null, { status: 503, headers: { 'Retry-After': header } })
+        }
+        return Response.json({ items: { 1: retryReceipt && starts.length === 2 ? 'retry' : 'accepted' } })
+      }
+      await (await reopen()).alarm()
+      const floor = format === 'relative' ? 603_500 : 603_000
+      assert.equal((await db.get('ranking-batch-retry')).at, t + floor)
+      for (let instant = 60_000; instant < 600_000; instant += 60_000) {
+        elapsed = instant
+        assert.equal(nextAlarm, t + instant)
+        await (await reopen()).alarm()
+      }
+      if (slowScore) await db.put(key(score), score)
+      elapsed = 600_000
+      const reopened = await reopen()
+      delayRead = lateRead
+      await reopened.alarm()
+      assert.deepEqual(starts, [[0, [queued]]])
+      assert.deepEqual(await db.get(key(queued)), queued)
+      assert.deepEqual(scores, slowScore ? [[600_000, score]] : [])
+      const expectedWake = lateRead || slowScore ? 604_001 : floor
+      assert.equal(nextAlarm, t + expectedWake, 'the expired floor must not fall back to the next full polling interval')
+      elapsed = expectedWake
+      const ready = await reopen()
+      await Promise.all([ready.alarm(), ready.alarm()])
+      assert.deepEqual(starts, [[0, [queued]], [expectedWake, [queued]]])
+      if (retryReceipt) {
+        assert.deepEqual(await db.get(key(queued)), queued)
+        const retry = (await db.get('ranking-batch-retry')).at - t
+        for (let poll = 0; poll < 3 && starts.length === 2; poll++) {
+          assert.notEqual(nextAlarm, null)
+          const instant = nextAlarm - t
+          assert.ok(instant > elapsed && instant <= retry)
+          elapsed = instant
+          await (await reopen()).alarm()
+        }
+        assert.deepEqual(starts, [[0, [queued]], [expectedWake, [queued]], [retry, [queued]]])
+      }
+      assert.equal(await db.get(key(queued)), undefined)
+      assert.equal(nextAlarm, null)
+    } finally {
+      Date.now = realNow
+      Math.random = realRandom
+      globalThis.fetch = realFetch
+    }
+  })
+}
